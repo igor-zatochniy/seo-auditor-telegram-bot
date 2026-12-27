@@ -18,6 +18,7 @@ import (
 
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/auditor"
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/pulse"
+	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/store"
 )
 
 const (
@@ -25,19 +26,22 @@ const (
 	guest = int64(502)
 )
 
-// fakeEngine — SEO Auditor, який за кілька кроків віддає заданий результат.
+// fakeEngine — SEO Auditor, який за кілька кроків віддає заданий результат. Як і справжній,
+// веде один обхід за раз, а зупинений може продовжити.
 type fakeEngine struct {
 	mu       sync.Mutex
 	started  []string
 	pages    []int
+	active   string
 	canceled map[string]bool
 	deleted  []string
 	// broken — стан аудиту, який обірвав перезапуск SEO Auditor; resumed рахує продовження.
 	broken  string
 	resumed int
 	steps   map[string]int
-	// hold не дає аудиту завершитися, доки тест не дозволить.
+	// hold не дає завершитися жодному аудиту, long — лише аудитам цих сайтів.
 	hold    bool
+	long    map[string]bool
 	err     error
 	reports []auditor.Report
 }
@@ -48,8 +52,18 @@ func (e *fakeEngine) Start(_ context.Context, address string, pages int, _ bool)
 	if e.err != nil {
 		return "", e.err
 	}
+	if e.active != "" {
+		return "", auditor.ErrBusy
+	}
 	e.started, e.pages = append(e.started, address), append(e.pages, pages)
-	return fmt.Sprintf("00000000-0000-4000-8000-%012d", len(e.started)), nil
+	e.active = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(e.started))
+	return e.active, nil
+}
+
+func number(id string) int {
+	var value int
+	_, _ = fmt.Sscanf(id[len(id)-12:], "%d", &value)
+	return value
 }
 
 func (e *fakeEngine) Progress(_ context.Context, id string) (auditor.Progress, error) {
@@ -58,25 +72,38 @@ func (e *fakeEngine) Progress(_ context.Context, id string) (auditor.Progress, e
 	if e.steps == nil {
 		e.steps = map[string]int{}
 	}
-	e.steps[id]++
 	// Як і справжній SEO Auditor, під час обходу рахує сторінки в Counts, а не в Run.
 	run := auditor.Run{ID: id, Status: auditor.StatusRunning, Total: 40}
+	switch {
+	case e.broken != "":
+		run.Status, run.Resumable, e.active = e.broken, true, ""
+	case e.canceled[id]:
+		run.Status, run.Resumable, e.active = "canceled", true, ""
+	default:
+		e.steps[id]++
+	}
+	held := e.hold || e.long[e.started[number(id)-1]]
 	done := min(40, e.steps[id]*7)
-	if e.canceled[id] {
-		run.Status = "canceled"
-	} else if !e.hold && e.steps[id] > 6 {
-		run.Status = "completed"
+	if held {
+		done = min(done, 33)
+	} else if run.Status == auditor.StatusRunning && e.steps[id] > 6 {
+		run.Status, e.active = "completed", ""
 	}
-	if e.broken != "" {
-		run.Status, run.Resumable = e.broken, true
+	progress := auditor.Progress{Run: run, Counts: map[string]int{"completed": done}}
+	if run.Status == auditor.StatusRunning {
+		progress.Remaining = 40 - done
 	}
-	return auditor.Progress{Run: run, Counts: map[string]int{"completed": done}, Remaining: 40 - done}, nil
+	return progress, nil
 }
 
-func (e *fakeEngine) Resume(context.Context, string) error {
+func (e *fakeEngine) Resume(_ context.Context, id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.broken = ""
+	if e.active != "" {
+		return auditor.ErrBusy
+	}
+	delete(e.canceled, id)
+	e.broken, e.active = "", id
 	e.resumed++
 	return nil
 }
@@ -84,9 +111,7 @@ func (e *fakeEngine) Resume(context.Context, string) error {
 func (e *fakeEngine) Report(_ context.Context, id string) (*auditor.Report, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var number int
-	_, _ = fmt.Sscanf(id[len(id)-12:], "%d", &number)
-	report := e.reports[min(number, len(e.reports))-1]
+	report := e.reports[min(number(id), len(e.reports))-1]
 	report.Run = auditor.Run{ID: id, Status: "completed"}
 	return &report, nil
 }
@@ -98,6 +123,9 @@ func (e *fakeEngine) Cancel(_ context.Context, id string) error {
 		e.canceled = map[string]bool{}
 	}
 	e.canceled[id] = true
+	if e.active == id {
+		e.active = ""
+	}
 	return nil
 }
 
@@ -193,8 +221,13 @@ func TestOwnerChecksSiteAndReadsFixes(t *testing.T) {
 	}
 	b.telegram.press(last, last.button("До оцінки"))
 	again := b.telegram.wait(t, owner, "78 зі 100")
-	b.telegram.press(again, again.button("Звіт файлом"))
-	if file := b.telegram.wait(t, owner, "Повний звіт"); !strings.HasPrefix(file.File, "shop.example.com ") || string(file.Content) != "<html>report</html>" {
+	b.telegram.press(again, again.button("Звіт PDF"))
+	document := b.telegram.wait(t, owner, "Звіт у PDF")
+	if !strings.HasPrefix(document.File, "shop.example.com SEO ") || !strings.HasSuffix(document.File, ".pdf") || !bytes.HasPrefix(document.Content, []byte("%PDF-")) {
+		t.Fatalf("report = %s, %d bytes", document.File, len(document.Content))
+	}
+	b.telegram.press(document, document.button("Усі адреси для розробника"))
+	if file := b.telegram.wait(t, owner, "Повний звіт"); !strings.HasSuffix(file.File, ".html") || string(file.Content) != "<html>report</html>" {
 		t.Fatalf("file %q with %q", file.File, file.Content)
 	}
 
@@ -272,7 +305,7 @@ func TestClosedBotAndInvitation(t *testing.T) {
 	b.telegram.write(stranger, "/start site_footer")
 	b.telegram.wait(t, stranger, "Надішліть адресу сайту")
 	b.telegram.press(stats, "stats")
-	b.telegram.wait(t, owner, "site_footer: 1 / 0")
+	b.telegram.wait(t, owner, "site_footer: 1 / 0 / 0")
 }
 
 func TestGuestLimits(t *testing.T) {
@@ -451,6 +484,241 @@ func TestStopAndQueue(t *testing.T) {
 	b.telegram.wait(t, owner, "second.example.com: 90 зі 100")
 }
 
+func TestLeadReachesOwner(t *testing.T) {
+	engine := &fakeEngine{reports: []auditor.Report{report(62, issue("broken_links", "high", "Прибрати биті посилання", 12), issue("title_wide", "medium", "Скоротити title", 6))}}
+	b := start(t, engine, func(b *bench) { b.telegram.username = "olena" })
+	b.claim(t)
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "/start seo_chat")
+	b.telegram.wait(t, guest, "Надішліть адресу сайту")
+	b.telegram.write(guest, "shop.example.com")
+	result := b.telegram.wait(t, guest, "shop.example.com: 62 зі 100")
+	b.telegram.press(result, result.button(textHelpWanted))
+	offer := b.telegram.wait(t, guest, "Надішлю розробнику бота заявку")
+	if strings.Contains(offer.Text, "немає нікнейма") {
+		t.Fatalf("offer = %q", offer.Text)
+	}
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.wait(t, guest, "уже надіслано")
+	lead := b.telegram.wait(t, owner, "Заявка: shop.example.com")
+	for _, part := range []string{`tg://user?id=502`, "Олена &lt;Коваль&gt;</a>, @olena", "Оцінка 62 зі 100. 2 правки піднімуть", "1. Прибрати биті посилання, +12", "Мітка посилання: seo_chat"} {
+		if !strings.Contains(lead.Text, part) {
+			t.Errorf("lead has no %q: %s", part, lead.Text)
+		}
+	}
+	if lead.Keyboard[0][0].URL != "https://t.me/olena" {
+		t.Errorf("lead keyboard = %+v", lead.Keyboard)
+	}
+	// Власник відкриває чужий результат із заявки, і заявку самому собі йому не пропонують.
+	b.telegram.press(lead, lead.button("Відкрити результат"))
+	own := b.telegram.wait(t, owner, "shop.example.com: 62 зі 100")
+	for _, row := range own.Keyboard {
+		for _, button := range row {
+			if button.Text == textHelpWanted {
+				t.Error("the owner is offered his own help")
+			}
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	b.telegram.mu.Lock()
+	sent := 0
+	for _, message := range b.telegram.messages {
+		if strings.Contains(message.Text, "Заявка: ") {
+			sent++
+		}
+	}
+	b.telegram.mu.Unlock()
+	if sent != 1 {
+		t.Errorf("%d leads for one request", sent)
+	}
+	b.telegram.write(owner, "/stats")
+	b.telegram.wait(t, owner, "Заявок за тиждень: 1, усього 1")
+	b.telegram.wait(t, owner, "seo_chat: 1 / 0 / 1")
+}
+
+// Сторож розбудив людину: заявка поруч. Без нікнейма бот радить написати розробнику самому.
+func TestLeadFromIncident(t *testing.T) {
+	engine := &fakeEngine{reports: []auditor.Report{report(100)}}
+	b := start(t, engine, nil)
+	b.claim(t)
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "shop.example.com")
+	result := b.telegram.wait(t, guest, "shop.example.com: 100 зі 100")
+	b.telegram.press(result, result.button("Стежити за сайтом"))
+	b.telegram.wait(t, guest, "Стежу за")
+	time.Sleep(200 * time.Millisecond)
+	b.sites.set("https://shop.example.com/", pulse.Result{State: pulse.Up, Code: 200, NoIndex: true})
+	alarm := b.telegram.wait(t, guest, "сайт закрили від Google")
+	b.telegram.press(alarm, alarm.button("Потрібна допомога"))
+	offer := b.telegram.wait(t, guest, "Надішлю розробнику бота заявку")
+	if !strings.Contains(offer.Text, "немає нікнейма") || offer.Keyboard[1][0].URL != "https://t.me/example" {
+		t.Fatalf("offer = %q %+v", offer.Text, offer.Keyboard)
+	}
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	lead := b.telegram.wait(t, owner, "Заявка: shop.example.com")
+	if !strings.Contains(lead.Text, "Зараз: сайт закрили від Google.") || lead.button("Відкрити результат") == "" {
+		t.Fatalf("lead = %q %+v", lead.Text, lead.Keyboard)
+	}
+}
+
+// Довгий сайт власника не затримує людей: вони проходять між частинами його обходу.
+func TestLongAuditLetsOthersPass(t *testing.T) {
+	const long = "https://long.example.com/"
+	engine := &fakeEngine{long: map[string]bool{long: true}, reports: []auditor.Report{report(90)}}
+	b := start(t, engine, func(b *bench) { b.app.pace.Turn = 150 * time.Millisecond })
+	b.claim(t)
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(owner, "long.example.com")
+	b.telegram.wait(t, owner, "Сторінок: ")
+	b.telegram.write(guest, "first.example.com")
+	b.telegram.write(777, "second.example.com")
+	b.telegram.wait(t, guest, "first.example.com: 90 зі 100")
+	b.telegram.wait(t, 777, "second.example.com: 90 зі 100")
+	engine.set(func() {
+		if len(engine.started) != 3 || engine.started[0] != long {
+			t.Errorf("started %v", engine.started)
+		}
+	})
+	b.telegram.wait(t, owner, "Сторінок: ")
+	waitUntil(t, "the long audit goes on", func() bool {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return engine.resumed > 0 && engine.active != ""
+	})
+	engine.set(func() { engine.long = nil })
+	b.telegram.wait(t, owner, "long.example.com: 90 зі 100")
+	if engine.count() != 3 {
+		t.Fatalf("audits started %d times", engine.count())
+	}
+}
+
+// Час на паузі не входить у межу повільного сайту, а зупинити можна й призупинену перевірку.
+func TestPausedAudit(t *testing.T) {
+	engine := &fakeEngine{hold: true, reports: []auditor.Report{report(90)}}
+	b := start(t, engine, func(b *bench) { b.app.pace.Turn = 100 * time.Millisecond })
+	b.claim(t)
+	b.telegram.write(owner, "first.example.com")
+	b.telegram.wait(t, owner, "Сторінок: ")
+	b.telegram.write(owner, "second.example.com")
+	paused := b.telegram.wait(t, owner, "пропускаю вперед")
+	if !strings.Contains(paused.Text, "first.example.com") || !strings.Contains(paused.Text, " із 40") {
+		t.Fatalf("paused = %q", paused.Text)
+	}
+	audit, err := b.store.Audit(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audit.Status != store.Queued || audit.Run == "" || audit.Spent <= 0 || audit.Spent > 10*time.Second {
+		t.Fatalf("paused audit = %+v", audit)
+	}
+	if left := b.app.timeLeft(audit); left != 250*time.Second-audit.Spent {
+		t.Fatalf("%s left", left)
+	}
+	b.telegram.press(paused, paused.button("Зупинити"))
+	b.telegram.wait(t, owner, "first.example.com</b> зупинено")
+	engine.set(func() { engine.hold = false })
+	b.telegram.wait(t, owner, "second.example.com: 90 зі 100")
+	time.Sleep(200 * time.Millisecond)
+	engine.set(func() {
+		if len(engine.started) != 2 || engine.active != "" {
+			t.Errorf("started %v, active %q", engine.started, engine.active)
+		}
+	})
+}
+
+func TestQueueOrder(t *testing.T) {
+	database := testDatabase(t)
+	ctx := t.Context()
+	request := func(chat int64, host string, priority int) int64 {
+		t.Helper()
+		if chat != 0 {
+			if _, err := database.Visit(ctx, chat, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		site, err := database.Site(ctx, host, "https://"+host+"/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		audit, err := database.Request(ctx, chat, site, 200, priority)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return audit
+	}
+	planned := request(0, "planned.example.com", priorityPlanned)
+	first := request(guest, "first.example.com", priorityGuest)
+	second := request(guest, "second.example.com", priorityGuest)
+	own := request(owner, "own.example.com", priorityOwner)
+	run := 0
+	begin := func(want int64) {
+		t.Helper()
+		next, err := database.NextAudit(ctx)
+		if err != nil || next.ID != want || next.Status != store.Queued {
+			t.Fatalf("next = %+v, %v; want audit %d", next, err, want)
+		}
+		if next.Run != "" {
+			_, err = database.ContinueAudit(ctx, want)
+		} else {
+			run++
+			_, err = database.StartAudit(ctx, want, fmt.Sprintf("00000000-0000-4000-8000-%012d", run))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ahead, err := database.Ahead(ctx, second); err != nil || ahead != 2 {
+		t.Fatalf("ahead = %d, %v", ahead, err)
+	}
+	begin(own)
+	if line, err := database.Line(ctx, own); err != nil || !line.Asked || !line.New || !line.Any {
+		t.Fatalf("line = %+v, %v", line, err)
+	}
+	if _, err := database.PauseAudit(ctx, own, 90*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// Новий сайт власника йде першим лише раз: після паузи він чекає нарівні з усіма.
+	begin(first)
+	if _, err := database.PauseAudit(ctx, first, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	begin(second)
+	if line, err := database.Line(ctx, second); err != nil || line.New || !line.Any {
+		t.Fatalf("line = %+v, %v", line, err)
+	}
+	if _, err := database.FinishAudit(ctx, second, store.Outcome{Status: store.Failed}, nil); err != nil {
+		t.Fatal(err)
+	}
+	begin(own)
+	if resumed, err := database.Audit(ctx, own); err != nil || resumed.Spent != 90*time.Second || resumed.Turn == nil {
+		t.Fatalf("resumed = %+v, %v", resumed, err)
+	}
+	if _, err := database.FinishAudit(ctx, own, store.Outcome{Status: store.Failed}, nil); err != nil {
+		t.Fatal(err)
+	}
+	begin(first)
+	if _, err := database.FinishAudit(ctx, first, store.Outcome{Status: store.Failed}, nil); err != nil {
+		t.Fatal(err)
+	}
+	begin(planned)
+}
+
+func waitUntil(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ready(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out: " + what)
+		}
+	}
+}
+
 func TestAuditSurvivesRestart(t *testing.T) {
 	engine := &fakeEngine{hold: true, reports: []auditor.Report{report(90)}}
 	b := start(t, engine, nil)
@@ -508,7 +776,7 @@ func TestSlowSiteIsCut(t *testing.T) {
 	b.telegram.wait(t, owner, "Сторінок: ")
 	late.Store(true)
 	result := b.telegram.wait(t, owner, "shop.example.com: 94 зі 100")
-	if text := strings.ReplaceAll(result.Text, "\u00a0", " "); !strings.Contains(text, "встиг відкрити 40 сторінок") || strings.Contains(text, "2 000") {
+	if text := strings.ReplaceAll(result.Text, "\u00a0", " "); !strings.Contains(text, "відкрито 40 сторінок") || strings.Contains(text, "2 000") {
 		t.Fatalf("the result does not say how much was checked: %s", text)
 	}
 }

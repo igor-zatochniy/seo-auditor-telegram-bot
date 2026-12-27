@@ -52,7 +52,9 @@ func TestWithRealAuditor(t *testing.T) {
 		}
 		b.telegram.press(current, current.button("Наступна ›"))
 	}
-	b.telegram.press(result, result.button("Звіт файлом"))
+	b.telegram.press(result, result.button("Звіт PDF"))
+	document := b.telegram.waitFor(t, limit, owner, "Звіт у PDF")
+	b.telegram.press(document, document.button("Усі адреси для розробника"))
 	file := b.telegram.waitFor(t, limit, owner, "Повний звіт")
 	if len(file.Content) < 1000 {
 		t.Fatalf("report file has %d bytes", len(file.Content))

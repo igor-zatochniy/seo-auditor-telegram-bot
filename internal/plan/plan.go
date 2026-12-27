@@ -248,6 +248,11 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 	return result
 }
 
+// Limited — обхід справді дійшов до ліміту сторінок, а не зупинився раніше з іншої причини.
+func (r *Result) Limited() bool {
+	return r.PageLimit > 0 && r.Pages*10 >= r.PageLimit*9
+}
+
 // Healthy — сайт у порядку: серйозного немає, а решта майже не впливає на оцінку.
 func (r *Result) Healthy() bool {
 	if r.Score == nil || *r.Score < 90 || r.Partial {

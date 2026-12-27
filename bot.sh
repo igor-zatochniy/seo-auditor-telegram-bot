@@ -36,7 +36,7 @@ create_settings() {
         [ -n "$name" ] || echo "Telegram не прийняв цей токен. Скопіюйте його з BotFather ще раз."
     done
     say "Бот @$name знайдено."
-    printf 'Ваш нікнейм у Telegram для кнопки «Допомогти з правками» (Enter, щоб обійтися без неї): '
+    printf 'Ваш нікнейм у Telegram: він стоятиме у звітах PDF, щоб вам могли написати (Enter, щоб обійтися без нього): '
     read -r contact
     contact=${contact#@}
     [[ -z "$contact" || "$contact" =~ ^[A-Za-z0-9_]{4,32}$ ]] || die "нікнейм складається з латинських літер, цифр і _"

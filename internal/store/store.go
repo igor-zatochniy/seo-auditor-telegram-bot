@@ -192,6 +192,7 @@ func (s *Store) Move(ctx context.Context, from, to int64) error {
 			"UPDATE chat_sites c SET chat_id=$2 WHERE chat_id=$1 AND NOT EXISTS(SELECT 1 FROM chat_sites n WHERE n.chat_id=$2 AND n.site_id=c.site_id)",
 			"UPDATE waiters w SET chat_id=$2,message_id=NULL WHERE chat_id=$1 AND NOT EXISTS(SELECT 1 FROM waiters n WHERE n.chat_id=$2 AND n.audit_id=w.audit_id)",
 			"UPDATE outbox SET chat_id=$2 WHERE chat_id=$1",
+			"UPDATE leads SET chat_id=$2 WHERE chat_id=$1",
 		} {
 			if _, err := tx.Exec(ctx, query, from, to); err != nil {
 				return err

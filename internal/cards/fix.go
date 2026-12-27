@@ -181,6 +181,14 @@ func (s *sheet) snippet(fix *plan.Fix, x, width float64) {
 		value[0].ink = soft
 		s.paragraph(text, x, width, 18.5, 7, value)
 	}
+	s.y += 6
+	s.paragraph(s.regular(12.5), x, width, 17, 2, plain(snippetNote(fix), muted))
+}
+
+// snippetNote пояснює, що не так із виглядом у Google.
+func snippetNote(fix *plan.Fix) string {
+	snippet := fix.Snippet
+	title, blank := snippet.Field == "title", snippet.Shown == "" && snippet.Cut == ""
 	twins := 0
 	if strings.HasSuffix(fix.Key, "_duplicate") {
 		for _, row := range fix.Rows {
@@ -204,8 +212,7 @@ func (s *sheet) snippet(fix *plan.Fix, x, width float64) {
 	case snippet.Cut != "":
 		note = "Приблизно " + plan.Number(snippet.Width) + " px, у видачі видно " + strconv.Itoa(snippet.Limit) + ". Виділене не поміститься."
 	}
-	s.y += 6
-	s.paragraph(s.regular(12.5), x, width, 17, 2, plain(note, muted))
+	return note
 }
 
 // glue повертає пробіл, який стояв між видимою частиною й обрізаною.

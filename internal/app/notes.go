@@ -16,6 +16,7 @@ const (
 	noteResult   = "result"   // перевірку, яку просили, зроблено
 	noteChange   = "change"   // планова перевірка: пишемо, лише якщо щось змінилося
 	noteIncident = "incident" // сторож помітив подію
+	noteLead     = "lead"     // власникові: людина просить допомогти з правками
 )
 
 type auditNote struct {
@@ -56,7 +57,7 @@ func (a *App) settle(ctx context.Context, note store.Note, err error) {
 		return
 	case telegram.Gone(err):
 		err = a.store.Leave(ctx, note.Chat)
-	case telegram.Rejected(err) || a.now().Sub(note.Created) > noteLifetime:
+	case telegram.Rejected(err) || note.Kind != noteLead && a.now().Sub(note.Created) > noteLifetime:
 		slog.Error("message was dropped", "kind", note.Kind, "error", err)
 		err = a.store.DropNote(ctx, note.ID)
 	default:
@@ -107,6 +108,21 @@ func (a *App) sendNote(ctx context.Context, note store.Note) error {
 			incident.Closed = nil
 		}
 		screen, err := a.incidentScreen(ctx, incident)
+		if err != nil {
+			return err
+		}
+		if err := a.offerRescue(ctx, note.Chat, incident, &screen); err != nil {
+			return err
+		}
+		screen.Silent = note.Quiet && night(a.now())
+		_, err = a.send(ctx, note.Chat, screen)
+		return err
+	case noteLead:
+		var data leadNote
+		if err := json.Unmarshal(note.Data, &data); err != nil {
+			return errOld
+		}
+		screen, err := a.leadScreen(ctx, data)
 		if err != nil {
 			return err
 		}

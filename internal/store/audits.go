@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,15 +55,18 @@ type Audit struct {
 	SinceRun string
 	Started  *time.Time
 	Finished *time.Time
+	// Turn — початок теперішньої частини обходу, Spent — скільки тривали попередні.
+	Turn  *time.Time
+	Spent time.Duration
 }
 
-const auditColumns = `a.id,a.site_id,s.host,s.url,a.url,a.pages,a.priority,a.status,COALESCE(a.run_id::TEXT,''),a.reason,a.result,a.changed,COALESCE(a.since_run::TEXT,''),a.started_at,a.finished_at`
+const auditColumns = `a.id,a.site_id,s.host,s.url,a.url,a.pages,a.priority,a.status,COALESCE(a.run_id::TEXT,''),a.reason,a.result,a.changed,COALESCE(a.since_run::TEXT,''),a.started_at,a.finished_at,a.turn_at,a.spent`
 
 func scanAudit(row pgx.Row) (*Audit, error) {
 	var audit Audit
 	var result, changed []byte
 	if err := row.Scan(&audit.ID, &audit.Site.ID, &audit.Site.Host, &audit.Site.URL, &audit.URL, &audit.Pages, &audit.Priority, &audit.Status, &audit.Run, &audit.Reason, &result, &changed,
-		&audit.SinceRun, &audit.Started, &audit.Finished); err != nil {
+		&audit.SinceRun, &audit.Started, &audit.Finished, &audit.Turn, &audit.Spent); err != nil {
 		return nil, err
 	}
 	for _, part := range []struct {
@@ -118,7 +122,7 @@ func (s *Store) Request(ctx context.Context, chat int64, site Site, pages, prior
 		case errors.Is(err, pgx.ErrNoRows):
 			err = tx.QueryRow(ctx, "INSERT INTO audits(site_id,url,pages,priority,planned) VALUES($1,$2,$3,$4,$5) RETURNING id", site.ID, site.URL, pages, priority, chat == 0).Scan(&id)
 		case err == nil:
-			_, err = tx.Exec(ctx, `UPDATE audits SET pages=CASE WHEN status='queued' THEN GREATEST(pages,$2) ELSE pages END,priority=GREATEST(priority,$3),planned=planned OR $4 WHERE id=$1`, id, pages, priority, chat == 0)
+			_, err = tx.Exec(ctx, `UPDATE audits SET pages=CASE WHEN run_id IS NULL THEN GREATEST(pages,$2) ELSE pages END,priority=GREATEST(priority,$3),planned=planned OR $4 WHERE id=$1`, id, pages, priority, chat == 0)
 		}
 		if err != nil || chat == 0 {
 			return err
@@ -129,12 +133,33 @@ func (s *Store) Request(ctx context.Context, chat int64, site Site, pages, prior
 	return id, err
 }
 
+// inTurn — порядок черги: спершу ті, кого хтось чекає, серед них новий сайт власника, далі за
+// часом. Призупинений аудит стає в кінець, тому довгий сайт не затримує решту.
+func inTurn(audit string) string {
+	return strings.ReplaceAll("ROW(@.priority>0,@.priority>1 AND @.run_id IS NULL,-EXTRACT(EPOCH FROM @.queued_at),-@.id)", "@", audit)
+}
+
 // Ahead — скільки аудитів буде раніше за цей, разом із тим, що триває.
 func (s *Store) Ahead(ctx context.Context, id int64) (int, error) {
 	var ahead int
 	err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM audits o,audits a WHERE a.id=$1 AND a.status='queued' AND o.id<>a.id
-		AND (o.status='running' OR o.status='queued' AND (o.priority,-o.id)>(a.priority,-a.id))`, id).Scan(&ahead)
+		AND (o.status='running' OR o.status='queued' AND `+inTurn("o")+">"+inTurn("a")+")", id).Scan(&ahead)
 	return ahead, err
+}
+
+// Line — хто стоїть у черзі за аудитом, який триває.
+type Line struct {
+	// Asked — сам аудит хтось чекає; інакше це планова перевірка.
+	Asked bool
+	// New — у черзі є сайт, який ще не починали; Any — є хоч хтось, кого чекають люди.
+	New, Any bool
+}
+
+func (s *Store) Line(ctx context.Context, id int64) (Line, error) {
+	var line Line
+	err := s.pool.QueryRow(ctx, `SELECT a.priority>0,COALESCE(bool_or(o.run_id IS NULL),FALSE),COUNT(o.id)>0
+		FROM audits a LEFT JOIN audits o ON o.id<>a.id AND o.status='queued' AND o.priority>0 WHERE a.id=$1 GROUP BY a.id`, id).Scan(&line.Asked, &line.New, &line.Any)
+	return line, err
 }
 
 // Waiter — чат, який чекає на результат, і повідомлення з ходом перевірки.
@@ -181,11 +206,23 @@ func (s *Store) GiveUp(ctx context.Context, audit, chat int64) (idle bool, err e
 // NextAudit — аудит, який уже триває (після перезапуску бота), або наступний у черзі.
 func (s *Store) NextAudit(ctx context.Context) (*Audit, error) {
 	return scanAudit(s.pool.QueryRow(ctx, "SELECT "+auditColumns+` FROM audits a JOIN sites s ON s.id=a.site_id WHERE a.status IN ('running','queued')
-		ORDER BY a.status='running' DESC,a.priority DESC,a.id LIMIT 1`))
+		ORDER BY a.status='running' DESC,`+inTurn("a")+" DESC LIMIT 1"))
 }
 
 func (s *Store) StartAudit(ctx context.Context, id int64, run string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, "UPDATE audits SET status='running',run_id=$2,started_at=now() WHERE id=$1 AND status='queued'", id, run)
+	tag, err := s.pool.Exec(ctx, "UPDATE audits SET status='running',run_id=$2,started_at=now(),turn_at=now() WHERE id=$1 AND status='queued'", id, run)
+	return tag.RowsAffected() == 1, err
+}
+
+// PauseAudit ставить розпочатий аудит у кінець черги; spent — скільки він уже тривав.
+func (s *Store) PauseAudit(ctx context.Context, id int64, spent time.Duration) (bool, error) {
+	tag, err := s.pool.Exec(ctx, "UPDATE audits SET status='queued',queued_at=now(),turn_at=NULL,spent=$2 WHERE id=$1 AND status='running'", id, spent)
+	return tag.RowsAffected() == 1, err
+}
+
+// ContinueAudit повертає призупинений аудит до роботи.
+func (s *Store) ContinueAudit(ctx context.Context, id int64) (bool, error) {
+	tag, err := s.pool.Exec(ctx, "UPDATE audits SET status='running',turn_at=now() WHERE id=$1 AND status='queued' AND run_id IS NOT NULL", id)
 	return tag.RowsAffected() == 1, err
 }
 

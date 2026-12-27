@@ -50,6 +50,8 @@ func (m *chatMessage) button(text string) string {
 
 // fakeTelegram — Bot API у пам'яті: приймає повідомлення бота й підкидає йому відповіді людей.
 type fakeTelegram struct {
+	// username — нікнейм людини, яка натискає кнопки; порожній, якщо його немає.
+	username string
 	mu       sync.Mutex
 	server   *httptest.Server
 	updates  []telegram.Update
@@ -235,7 +237,7 @@ func (f *fakeTelegram) press(message *chatMessage, data string) {
 	if message.Photo != nil {
 		shown.Photo = []json.RawMessage{[]byte(`{}`)}
 	}
-	f.push(telegram.Update{Callback: &telegram.Callback{ID: "press", From: telegram.User{ID: message.Chat}, Message: shown, Data: data}})
+	f.push(telegram.Update{Callback: &telegram.Callback{ID: "press", From: telegram.User{ID: message.Chat, FirstName: "Олена", LastName: "<Коваль>", Username: f.username}, Message: shown, Data: data}})
 }
 
 // wait повертає останнє видиме повідомлення чату з таким текстом.
@@ -355,7 +357,7 @@ func testConfig() config.Config {
 func start(t *testing.T, engine Engine, tune func(*bench)) *bench {
 	t.Helper()
 	b := &bench{telegram: newFakeTelegram(t), sites: &fakeSites{}, store: testDatabase(t), online: true}
-	pace := Pace{Poll: time.Second, Progress: 20 * time.Millisecond, Refresh: 40 * time.Millisecond, Queue: 30 * time.Millisecond, Pulse: 60 * time.Millisecond, Again: 30 * time.Millisecond, Audit: time.Minute}
+	pace := Pace{Poll: time.Second, Progress: 20 * time.Millisecond, Refresh: 40 * time.Millisecond, Queue: 30 * time.Millisecond, Pulse: 60 * time.Millisecond, Again: 30 * time.Millisecond, Audit: time.Minute, Turn: time.Minute}
 	b.app = New(testConfig(), pace, b.store, telegram.New(b.telegram.server.URL, "token"), engine, b.sites, func(context.Context) bool { return b.online })
 	if tune != nil {
 		tune(b)

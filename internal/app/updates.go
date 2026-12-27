@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/cards"
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/config"
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/plan"
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/pulse"
@@ -412,7 +413,7 @@ func (a *App) check(ctx context.Context, visitor person, site pulse.Site) error 
 	if err != nil {
 		return err
 	}
-	message, err := a.send(ctx, chat, telegram.Outgoing{Text: queueText(site.Host, ahead), Keyboard: stopKeyboard(audit), Silent: true})
+	message, err := a.send(ctx, chat, telegram.Outgoing{Text: queueText(site.Host, ahead, a.pace.Turn), Keyboard: stopKeyboard(audit), Silent: true})
 	if err == nil {
 		var previous int64
 		if previous, err = a.store.SetWaiterMessage(ctx, audit, chat, message); previous != 0 {
@@ -453,7 +454,7 @@ func (a *App) press(ctx context.Context, callback *telegram.Callback) error {
 	answer := ""
 	visitor, allowed, err := a.admit(ctx, callback.Message.Chat, callback.From.ID, "")
 	if err == nil && allowed {
-		answer, err = a.act(ctx, visitor, callback.Message, name, strings.Split(rest, ":"))
+		answer, err = a.act(ctx, visitor, callback, name, strings.Split(rest, ":"))
 	}
 	if errors.Is(err, errOld) {
 		answer, err = textOld, nil
@@ -488,8 +489,8 @@ func (a *App) show(ctx context.Context, message *telegram.Message, next telegram
 }
 
 // act виконує дію кнопки; текст, який вона повертає, з'являється вгорі чату.
-func (a *App) act(ctx context.Context, visitor person, message *telegram.Message, name string, args []string) (string, error) {
-	chat := visitor.chat.ID
+func (a *App) act(ctx context.Context, visitor person, callback *telegram.Callback, name string, args []string) (string, error) {
+	chat, message := visitor.chat.ID, callback.Message
 	number := func(at int) int64 {
 		if at >= len(args) {
 			return -1
@@ -527,7 +528,25 @@ func (a *App) act(ctx context.Context, visitor person, message *telegram.Message
 		_, err = a.send(ctx, chat, telegram.Outgoing{Text: taskText(&shown.result.Fixes[at], host(shown.audit.Site.Host))})
 		return "Перешліть це повідомлення виконавцю", err
 	case "file":
-		return a.report(ctx, chat, number(0))
+		return "", a.report(ctx, chat, number(0))
+	case "addresses":
+		return a.addresses(ctx, chat, number(0))
+	case "help", "lead":
+		shown, err := a.open(ctx, chat, number(0))
+		if err != nil {
+			return "", err
+		}
+		if name == "help" {
+			_, err = a.send(ctx, chat, a.offerHelp(shown, callback.From))
+			return "", err
+		}
+		screen, err := a.sendLead(ctx, shown, chat, callback.From)
+		if err != nil {
+			return "", err
+		}
+		return "", a.show(ctx, message, screen)
+	case "close":
+		return "", a.bot.Delete(ctx, chat, message.ID)
 	case "site":
 		seen, err := a.store.Seen(ctx, chat, number(0))
 		if err != nil {
@@ -705,9 +724,43 @@ func (a *App) stop(ctx context.Context, chat int64, message *telegram.Message, a
 	return a.show(ctx, message, telegram.Outgoing{Text: "Перевірку " + bold(host(audit.Site.Host)) + " зупинено."})
 }
 
+// fileName — назва файлу звіту: сайт і день перевірки.
+func fileName(audit *store.Audit, date time.Time, extension string) string {
+	return audit.Site.Host + " SEO " + date.In(kyiv).Format("2006-01-02") + extension
+}
+
+func (a *App) checked(audit *store.Audit) time.Time {
+	if audit.Finished != nil {
+		return *audit.Finished
+	}
+	return a.now()
+}
+
+// report надсилає звіт у PDF: його зручно читати з телефона й переслати керівнику.
+func (a *App) report(ctx context.Context, chat, auditID int64) error {
+	shown, err := a.open(ctx, chat, auditID)
+	if err != nil {
+		return err
+	}
+	_ = a.bot.Typing(ctx, chat, "upload_document")
+	date := a.checked(shown.audit)
+	document := cards.Report{Site: host(shown.audit.Site.Host), Date: day(date) + " " + date.In(kyiv).Format("2006"), Bot: "https://t.me/" + a.name, Contact: a.cfg.ContactURL,
+		Summary: summary(shown.result), Note: coverage(shown.result), Result: shown.result}
+	content, err := document.PDF()
+	if err != nil {
+		return err
+	}
+	var keyboard telegram.Keyboard
+	if shown.audit.Run != "" {
+		keyboard = telegram.Keyboard{{action("Усі адреси для розробника", "addresses", id(auditID))}}
+	}
+	return a.bot.SendFile(ctx, chat, fileName(shown.audit, date, ".pdf"), content, "Звіт у PDF: оцінка, карта сайту й план правок. Його можна переслати керівнику чи клієнту.", keyboard)
+}
+
 const maxReportFile = 45 << 20 // Telegram приймає від бота файли до 50 МБ
 
-func (a *App) report(ctx context.Context, chat, auditID int64) (string, error) {
+// addresses надсилає повний звіт SEO Auditor: у PDF лише приклади адрес, а розробнику потрібні всі.
+func (a *App) addresses(ctx context.Context, chat, auditID int64) (string, error) {
 	shown, err := a.open(ctx, chat, auditID)
 	if err != nil {
 		return "", err
@@ -724,12 +777,7 @@ func (a *App) report(ctx context.Context, chat, auditID int64) (string, error) {
 		failed(ctx, "report file was not prepared", err, "audit", auditID)
 		return textFileFailed, nil
 	}
-	date := a.now()
-	if shown.audit.Finished != nil {
-		date = *shown.audit.Finished
-	}
-	name := shown.audit.Site.Host + " " + date.In(kyiv).Format("2006-01-02") + ".html"
-	return "", a.bot.SendFile(ctx, chat, name, content, "Повний звіт: усі правки, пояснення й адреси. Відкривається в браузері, його можна переслати клієнту чи розробнику.")
+	return "", a.bot.SendFile(ctx, chat, fileName(shown.audit, a.checked(shown.audit), ".html"), content, "Повний звіт для розробника: усі правки, пояснення й адреси. Відкривається в браузері на комп'ютері.", nil)
 }
 
 // taskText — завдання для виконавця. Довге скорочуємо до межі повідомлення Telegram.

@@ -147,6 +147,8 @@ func (c *Client) hide(method string, err error) error {
 
 type User struct {
 	ID           int64  `json:"id"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name"`
 	Username     string `json:"username"`
 	LanguageCode string `json:"language_code"`
 }
@@ -288,8 +290,12 @@ func (c *Client) Delete(ctx context.Context, chat, message int64) error {
 	return c.call(ctx, "deleteMessage", map[string]any{"chat_id": chat, "message_id": message}, nil, nil)
 }
 
-func (c *Client) SendFile(ctx context.Context, chat int64, name string, content []byte, caption string) error {
-	return c.call(ctx, "sendDocument", map[string]any{"chat_id": strconv.FormatInt(chat, 10), "caption": caption, "parse_mode": "HTML"}, &file{"document", name, content}, nil)
+func (c *Client) SendFile(ctx context.Context, chat int64, name string, content []byte, caption string, keyboard Keyboard) error {
+	params := map[string]any{"chat_id": strconv.FormatInt(chat, 10), "caption": caption, "parse_mode": "HTML"}
+	if len(keyboard) > 0 {
+		params["reply_markup"] = map[string]any{"inline_keyboard": keyboard}
+	}
+	return c.call(ctx, "sendDocument", params, &file{"document", name, content}, nil)
 }
 
 // Answer прибирає годинник із кнопки; text з'являється вгорі чату на кілька секунд.

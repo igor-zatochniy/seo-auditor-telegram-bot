@@ -41,11 +41,12 @@ type Pace struct {
 	Pulse    time.Duration // як часто сторож дивиться на кожен сайт
 	Again    time.Duration // коли перевірити вдруге, якщо сайт не відкрився
 	Audit    time.Duration // найдовша перевірка одного сайту
+	Turn     time.Duration // скільки перевірка триває без перерви, коли в черзі чекає інший сайт
 }
 
 func DefaultPace() Pace {
 	return Pace{Poll: 50 * time.Second, Progress: 2 * time.Second, Refresh: 4 * time.Second, Queue: 5 * time.Second,
-		Pulse: 10 * time.Minute, Again: time.Minute, Audit: 40 * time.Minute}
+		Pulse: 10 * time.Minute, Again: time.Minute, Audit: 40 * time.Minute, Turn: 3 * time.Minute}
 }
 
 type App struct {

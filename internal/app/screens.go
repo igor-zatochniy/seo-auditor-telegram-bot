@@ -50,6 +50,8 @@ type view struct {
 	result   *plan.Result
 	previous *plan.Result
 	seen     store.Seen
+	// owner — дивиться власник бота: йому не пропонуємо його ж допомогу.
+	owner bool
 }
 
 var errOld = errors.New("the audit result is gone")
@@ -70,10 +72,21 @@ func (a *App) open(ctx context.Context, chat, auditID int64) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
-	if seen.Audit == 0 && !seen.Watched {
-		return nil, errOld
+	owner, err := a.owner(ctx)
+	if err != nil {
+		return nil, err
 	}
-	shown := &view{audit: audit, result: audit.Result, seen: seen}
+	if seen.Audit == 0 && !seen.Watched {
+		if owner != chat {
+			return nil, errOld
+		}
+		// Власник відкриває результат із заявки.
+		if err := a.store.Show(ctx, chat, audit); err != nil {
+			return nil, err
+		}
+		seen.Audit = audit.ID
+	}
+	shown := &view{audit: audit, result: audit.Result, seen: seen, owner: owner == chat}
 	before := seen.Previous
 	if seen.Audit != audit.ID {
 		before = seen.Audit
@@ -97,10 +110,7 @@ func (a *App) open(ctx context.Context, chat, auditID int64) (*view, error) {
 
 func (a *App) scoreScreen(v *view) (telegram.Outgoing, error) {
 	result := v.result
-	date := a.now()
-	if v.audit.Finished != nil {
-		date = *v.audit.Finished
-	}
+	date := a.checked(v.audit)
 	card := cards.Score{Head: a.head(v.audit.Site.Host, day(date)), Now: whole(result.Score), Tiles: result.Tiles, Legend: result.Legend, Pages: plan.Pages(result.Pages)}
 	if v.previous != nil {
 		card.Was = whole(v.previous.Score)
@@ -129,11 +139,14 @@ func (a *App) scoreScreen(v *view) (telegram.Outgoing, error) {
 	if v.audit.ID == 0 {
 		return telegram.Outgoing{Text: "Це приклад на вигаданому магазині. Надішліть адресу свого сайту, і покажу те саме для нього.", Photo: picture, Keyboard: keyboard}, nil
 	}
+	if help, wanted := v.helpButton(); wanted {
+		keyboard = append(keyboard, []telegram.Button{help})
+	}
 	watch := action("Стежити за сайтом", "watch", id(v.audit.Site.ID))
 	if v.seen.Watched {
 		watch = action("Мої сайти", "sites")
 	}
-	keyboard = append(keyboard, []telegram.Button{watch, action("Звіт файлом", "file", audit)})
+	keyboard = append(keyboard, []telegram.Button{watch, action("Звіт PDF", "file", audit)})
 	var extra []telegram.Button
 	if a.now().Sub(date) > freshResult {
 		extra = append(extra, action("Перевірити ще раз", "again", id(v.audit.Site.ID)))
@@ -144,7 +157,7 @@ func (a *App) scoreScreen(v *view) (telegram.Outgoing, error) {
 	if len(extra) > 0 {
 		keyboard = append(keyboard, extra)
 	}
-	if result.PageLimit > 0 || result.Cut {
+	if result.Limited() || result.Cut {
 		keyboard = append(keyboard, []telegram.Button{a.programButton()})
 	}
 	return telegram.Outgoing{Text: a.resultText(v.audit, result, v.previous), Photo: picture, Keyboard: keyboard}, nil
@@ -156,10 +169,7 @@ func (a *App) fixScreen(v *view, at int) (telegram.Outgoing, error) {
 		return telegram.Outgoing{}, errOld
 	}
 	fix := v.result.Fixes[at]
-	date := a.now()
-	if v.audit.Finished != nil {
-		date = *v.audit.Finished
-	}
+	date := a.checked(v.audit)
 	picture, err := cards.Fix{Head: a.head(v.audit.Site.Host, day(date)), Fix: fix, Position: at + 1, Total: total, Origin: v.result.Origin}.PNG()
 	if err != nil {
 		return telegram.Outgoing{}, err
@@ -177,8 +187,8 @@ func (a *App) fixScreen(v *view, at int) (telegram.Outgoing, error) {
 		keyboard = append(keyboard, steps)
 	}
 	last := []telegram.Button{action("До оцінки", "score", audit)}
-	if at+1 == total && a.cfg.ContactURL != "" {
-		last = append(last, link("Допомогти з правками", a.cfg.ContactURL))
+	if help, wanted := v.helpButton(); wanted {
+		last = append(last, help)
 	}
 	return telegram.Outgoing{Text: fixText(&fix), Photo: picture, Keyboard: append(keyboard, last)}, nil
 }
@@ -350,5 +360,9 @@ func (a *App) changeScreen(v *view, change *change) (telegram.Outgoing, error) {
 	if card.Was != nil && card.Now != nil && *card.Was != *card.Now {
 		text += "\nОцінка " + digits(*card.Was) + " → " + digits(*card.Now) + "."
 	}
-	return telegram.Outgoing{Text: text, Photo: picture, Keyboard: telegram.Keyboard{{next.Primary()}, {action("Мої сайти", "sites")}}}, nil
+	keyboard := telegram.Keyboard{{next.Primary()}}
+	if help, wanted := v.helpButton(); wanted && card.Bad {
+		keyboard = append(keyboard, []telegram.Button{help})
+	}
+	return telegram.Outgoing{Text: text, Photo: picture, Keyboard: append(keyboard, []telegram.Button{action("Мої сайти", "sites")})}, nil
 }

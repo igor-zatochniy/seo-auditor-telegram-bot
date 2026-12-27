@@ -261,6 +261,7 @@ type Stats struct {
 	Watched                   int
 	Today, Week, Failed       int
 	Queue, Waiting            int
+	NewLeads, Leads           int
 	Seconds                   int
 	Down                      []string
 	Sources                   []Source
@@ -269,6 +270,7 @@ type Stats struct {
 type Source struct {
 	Name           string
 	People, Active int
+	Leads          int
 }
 
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
@@ -282,8 +284,10 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		(SELECT COUNT(*) FROM audits WHERE status='failed' AND finished_at>now()-INTERVAL '7 days'),
 		(SELECT COUNT(*) FROM audits WHERE status IN ('queued','running')),
 		(SELECT COUNT(*) FROM outbox),
-		(SELECT COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM finished_at-started_at)),0)::INT FROM audits WHERE status='done' AND finished_at>now()-INTERVAL '7 days')`).
-		Scan(&stats.People, &stats.NewPeople, &stats.Active, &stats.Watched, &stats.Today, &stats.Week, &stats.Failed, &stats.Queue, &stats.Waiting, &stats.Seconds); err != nil {
+		(SELECT COUNT(*) FROM leads WHERE created_at>now()-INTERVAL '7 days'),
+		(SELECT COUNT(*) FROM leads),
+		(SELECT COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM spent+(finished_at-turn_at))),0)::INT FROM audits WHERE status='done' AND finished_at>now()-INTERVAL '7 days')`).
+		Scan(&stats.People, &stats.NewPeople, &stats.Active, &stats.Watched, &stats.Today, &stats.Week, &stats.Failed, &stats.Queue, &stats.Waiting, &stats.NewLeads, &stats.Leads, &stats.Seconds); err != nil {
 		return stats, err
 	}
 	rows, err := s.pool.Query(ctx, "SELECT s.host FROM incidents i JOIN sites s ON s.id=i.site_id WHERE i.kind='down' AND i.closed_at IS NULL ORDER BY i.opened_at LIMIT 10")
@@ -293,7 +297,8 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	if stats.Down, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return stats, err
 	}
-	if rows, err = s.pool.Query(ctx, `SELECT source,COUNT(*)::INT,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM chat_sites c WHERE c.chat_id=chats.id AND c.watched))::INT
+	if rows, err = s.pool.Query(ctx, `SELECT source,COUNT(*)::INT,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM chat_sites c WHERE c.chat_id=chats.id AND c.watched))::INT,
+		COALESCE(SUM((SELECT COUNT(*) FROM leads l WHERE l.chat_id=chats.id)),0)::INT
 		FROM chats WHERE source<>'' GROUP BY source ORDER BY 2 DESC LIMIT 10`); err != nil {
 		return stats, err
 	}

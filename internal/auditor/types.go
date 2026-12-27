@@ -39,6 +39,11 @@ func (r Run) Done() bool { return r.Status != StatusRunning }
 // Pages — скільки сторінок уже перевірено.
 func (p Progress) Pages() int { return p.Counts["completed"] + p.Counts["failed"] }
 
+// Ending — сторінки пройдено або от-от закінчаться: лишилися останні кроки на кілька хвилин.
+func (p Progress) Ending() bool {
+	return p.Pages() > 0 && (p.Remaining == 0 || p.RemainingSeconds > 0 && p.RemainingSeconds < 90)
+}
+
 type Notice struct {
 	Kind string `json:"kind"`
 	From string `json:"from,omitempty"`

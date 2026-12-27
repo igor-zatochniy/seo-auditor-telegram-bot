@@ -123,7 +123,7 @@ func progressText(name string, progress auditor.Progress, limit int, left time.D
 	case done == 0:
 		return site + "Читаю головну сторінку і sitemap"
 	}
-	text := site + "Сторінок: " + plan.Number(done) + " із " + plan.Number(max(done, min(done+progress.Remaining, limit)))
+	text := site + pagesText(progress, limit)
 	remaining := time.Duration(progress.RemainingSeconds) * time.Second
 	if remaining > left && left > 0 {
 		return text + "\n\nСайт віддає сторінки повільно. За " + lasted(left) + " покажу оцінку за тими, які встигну відкрити."
@@ -137,16 +137,32 @@ func progressText(name string, progress auditor.Progress, limit int, left time.D
 	return text
 }
 
+func pagesText(progress auditor.Progress, limit int) string {
+	done := progress.Pages()
+	return "Сторінок: " + plan.Number(done) + " із " + plan.Number(max(done, min(done+progress.Remaining, limit)))
+}
+
+// pausedText — довга перевірка поступилася місцем.
+func pausedText(name string, progress auditor.Progress, limit int) string {
+	text := "Перевіряю " + bold(host(name)) + "\n\n"
+	if progress.Pages() > 0 {
+		text += pagesText(progress, limit) + "\n\n"
+	}
+	return text + "Перевірка довга, тому пропускаю вперед тих, хто чекає. Коли знову дійде черга, продовжу з цього самого місця."
+}
+
 func lastedGenitive(d time.Duration) string {
 	return plan.Count(max(1, int(d.Round(time.Minute)/time.Minute)), "хвилини", "хвилин", "хвилин")
 }
 
-func queueText(name string, ahead int) string {
+// queueText каже, скільки чекати: turn — найдовша черга одного сайту.
+func queueText(name string, ahead int, turn time.Duration) string {
 	text := bold(host(name)) + " у черзі. "
 	if ahead == 0 {
 		return text + "Зараз почну."
 	}
-	return text + "Перед ним ще " + plan.Count(ahead, "сайт", "сайти", "сайтів") + "."
+	wait := time.Duration(ahead) * (turn + time.Minute)
+	return text + "Перед ним ще " + plan.Count(ahead, "сайт", "сайти", "сайтів") + ", зазвичай це до " + lastedGenitive(wait) + "."
 }
 
 // resultText — підпис під оцінкою: висновок, перші правки й застереження.
@@ -165,17 +181,8 @@ func (a *App) resultText(audit *store.Audit, result *plan.Result, previous *plan
 		}
 		text.WriteString("\n" + promise(result, now))
 	}
-	if top := result.Fixes[:min(result.Starters, 3)]; len(top) > 0 {
-		text.WriteString("\n")
-		for i, fix := range top {
-			text.WriteString("\n" + digits(i+1) + ". " + html.EscapeString(fix.Act))
-			if gain := plan.Gain(fix.Points); gain != "" {
-				text.WriteString(", " + html.EscapeString(gain))
-			}
-		}
-		if rest := result.Starters - len(top); rest > 0 {
-			text.WriteString("\nІ ще " + plan.Fixes(rest))
-		}
+	if top := topFixes(result); top != "" {
+		text.WriteString("\n\n" + top)
 	}
 	if note := caveat(result); note != "" {
 		text.WriteString("\n\n" + note)
@@ -183,14 +190,31 @@ func (a *App) resultText(audit *store.Audit, result *plan.Result, previous *plan
 	return text.String()
 }
 
+// topFixes — перші правки зі списку й скільки балів додасть кожна.
+func topFixes(result *plan.Result) string {
+	top := result.Fixes[:min(result.Starters, 3)]
+	var lines []string
+	for i, fix := range top {
+		line := digits(i+1) + ". " + html.EscapeString(fix.Act)
+		if gain := plan.Gain(fix.Points); gain != "" {
+			line += ", " + html.EscapeString(gain)
+		}
+		lines = append(lines, line)
+	}
+	if rest := result.Starters - len(top); rest > 0 {
+		lines = append(lines, "І ще "+plan.Fixes(rest))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func promise(result *plan.Result, now int) string {
 	switch after := plan.Whole(*result.After); {
 	case len(result.Fixes) == 0:
 		return "Проблем не знайдено."
-	case result.Healthy():
-		return "Сайт у порядку. Лишилися покращення:"
 	case result.Starters == 0:
 		return "Лишилися самі дрібниці."
+	case result.Healthy():
+		return "Сайт у порядку. Лишилися покращення:"
 	case after > now:
 		return plan.Count(result.Starters, "правка підніме", "правки піднімуть", "правок піднімуть") + " оцінку до " + digits(after) + "."
 	default:
@@ -198,18 +222,38 @@ func promise(result *plan.Result, now int) string {
 	}
 }
 
+// caveat каже, яку частину сайту перевірено, якщо не весь.
 func caveat(result *plan.Result) string {
+	note := coverage(result)
+	if result.Cut || result.Limited() {
+		note += " Увесь сайт перевіряє програма для Windows."
+	}
+	return note
+}
+
+func coverage(result *plan.Result) string {
 	switch {
 	case result.Cut:
-		return "Сайт віддає сторінки повільно, тому встиг відкрити " + plan.Count(result.Pages, "сторінку", "сторінки", "сторінок") + ". Увесь сайт перевіряє програма для Windows."
-	case result.PageLimit > 0:
-		return "Перевірено перші " + plan.Count(result.PageLimit, "сторінку", "сторінки", "сторінок") + ". Увесь сайт перевіряє програма для Windows."
+		return "Сайт віддає сторінки повільно, тому за відведений час відкрито " + plan.Count(result.Pages, "сторінку", "сторінки", "сторінок") + "."
+	case result.Limited():
+		return "Перевірено перші " + plan.Count(result.PageLimit, "сторінку", "сторінки", "сторінок") + "."
 	case result.Partial:
 		return "Перевірено не весь сайт: частину сторінок прочитати не вдалося."
 	case result.NotOpened > 0:
 		return "Не вдалося перевірити " + plan.Count(result.NotOpened, "сторінку", "сторінки", "сторінок") + "."
 	}
 	return ""
+}
+
+// summary — висновок для звіту: без попередніх рядків чату він має бути зрозумілим сам.
+func summary(result *plan.Result) string {
+	if result.Score == nil {
+		return "Оцінити нічого: жодна сторінка не відкрита для Google."
+	}
+	if result.Healthy() && result.Starters > 0 {
+		return "Сайт у порядку. Лишилися покращення."
+	}
+	return promise(result, plan.Whole(*result.Score))
 }
 
 // fixText — підпис під карткою правки: чому це важливо й що зробити.
@@ -314,7 +358,8 @@ func statsText(stats store.Stats, open bool) string {
 		"Людей: " + plan.Number(stats.People) + ", нових за тиждень " + plan.Number(stats.NewPeople),
 		"Стежать за сайтами: " + plan.Number(stats.Active) + ", сайтів " + plan.Number(stats.Watched),
 		"Перевірок за добу: " + plan.Number(stats.Today) + ", за тиждень " + plan.Number(stats.Week) + ", невдалих " + plan.Number(stats.Failed),
-		"У черзі: " + plan.Number(stats.Queue)}
+		"У черзі: " + plan.Number(stats.Queue),
+		"Заявок за тиждень: " + plan.Number(stats.NewLeads) + ", усього " + plan.Number(stats.Leads)}
 	if stats.Seconds > 0 {
 		lines = append(lines, "Звичайна перевірка триває "+lasted(time.Duration(stats.Seconds)*time.Second))
 	}
@@ -329,9 +374,9 @@ func statsText(stats store.Stats, open bool) string {
 		lines = append(lines, "", "Зараз не відкриваються: "+strings.Join(names, ", "))
 	}
 	if len(stats.Sources) > 0 {
-		lines = append(lines, "", "Звідки приходять (відкрили / стежать):")
+		lines = append(lines, "", "Звідки приходять (відкрили / стежать / заявки):")
 		for _, source := range stats.Sources {
-			lines = append(lines, html.EscapeString(source.Name)+": "+plan.Number(source.People)+" / "+plan.Number(source.Active))
+			lines = append(lines, html.EscapeString(source.Name)+": "+plan.Number(source.People)+" / "+plan.Number(source.Active)+" / "+plan.Number(source.Leads))
 		}
 	}
 	return strings.Join(lines, "\n")

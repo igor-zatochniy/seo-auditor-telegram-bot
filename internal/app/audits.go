@@ -61,39 +61,52 @@ func (a *App) runAudits(ctx context.Context) {
 }
 
 func (a *App) tellOwner(ctx context.Context, text string) {
-	owner, err := a.store.State(ctx, stateOwner)
-	if err != nil || owner == "" {
-		return
-	}
-	var chat int64
-	if json.Unmarshal([]byte(owner), &chat) == nil {
-		a.say(ctx, chat, text)
+	if owner, err := a.owner(ctx); err == nil && owner != 0 {
+		a.say(ctx, owner, text)
 	}
 }
 
 func (a *App) runAudit(ctx context.Context, audit *store.Audit) error {
 	if audit.Status == store.Queued {
-		run, err := a.engine.Start(ctx, audit.URL, audit.Pages, audit.Priority >= priorityOwner)
-		var rejected *auditor.RejectedError
-		if errors.As(err, &rejected) {
-			slog.Warn("address was rejected", "audit", audit.ID, "reason", rejected.Message)
-			return a.finish(ctx, audit, store.Outcome{Status: store.Failed, Reason: reasonRejected})
+		begin := a.startAudit
+		if audit.Run != "" {
+			begin = a.continueAudit
 		}
-		if err != nil {
+		if started, err := begin(ctx, audit); err != nil || !started {
 			return err
 		}
-		// Номер аудиту записуємо навіть під час зупинки бота, інакше після запуску його не знайти.
-		saved, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		started, err := a.store.StartAudit(saved, audit.ID, run)
-		if err != nil || !started {
-			return errors.Join(err, a.cancelRun(saved, run))
-		}
 		now := a.now()
-		audit.Run, audit.Started, audit.Status = run, &now, store.Running
-		slog.Info("audit started", "audit", audit.ID, "site", audit.Site.Host, "pages", audit.Pages)
+		audit.Turn, audit.Status = &now, store.Running
 	}
 	return a.follow(ctx, audit)
+}
+
+func (a *App) startAudit(ctx context.Context, audit *store.Audit) (bool, error) {
+	run, err := a.engine.Start(ctx, audit.URL, audit.Pages, audit.Priority >= priorityOwner)
+	var rejected *auditor.RejectedError
+	if errors.As(err, &rejected) {
+		slog.Warn("address was rejected", "audit", audit.ID, "reason", rejected.Message)
+		return false, a.finish(ctx, audit, store.Outcome{Status: store.Failed, Reason: reasonRejected})
+	}
+	if err != nil {
+		return false, err
+	}
+	// Номер аудиту записуємо навіть під час зупинки бота, інакше після запуску його не знайти.
+	saved, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	started, err := a.store.StartAudit(saved, audit.ID, run)
+	if err != nil || !started {
+		return false, errors.Join(err, a.cancelRun(saved, run))
+	}
+	audit.Run = run
+	slog.Info("audit started", "audit", audit.ID, "site", audit.Site.Host, "pages", audit.Pages)
+	return true, nil
+}
+
+// continueAudit бере призупинений обхід до роботи. Сам обхід продовжить follow: для нього це
+// те саме, що й аудит, який обірвав перезапуск.
+func (a *App) continueAudit(ctx context.Context, audit *store.Audit) (bool, error) {
+	return a.store.ContinueAudit(ctx, audit.ID)
 }
 
 func (a *App) cancelRun(ctx context.Context, run string) error {
@@ -104,23 +117,44 @@ func (a *App) cancelRun(ctx context.Context, run string) error {
 	return nil
 }
 
-// timeLeft — скільки ще може тривати обхід, щоб повільний сайт не затримав решту черги.
-func (a *App) timeLeft(audit *store.Audit) time.Duration {
-	limit := max(a.pace.Audit, time.Duration(audit.Pages)*time.Second/2)
-	if audit.Started == nil {
-		return limit
+// turn — скільки триває теперішня частина обходу, spent — скільки він тривав загалом, без пауз.
+func (a *App) turn(audit *store.Audit) time.Duration {
+	if audit.Turn == nil {
+		return 0
 	}
-	return limit - a.now().Sub(*audit.Started)
+	return a.now().Sub(*audit.Turn)
 }
 
-// maxResumes — скільки разів продовжуємо обхід, який обірвав перезапуск SEO Auditor.
+func (a *App) spent(audit *store.Audit) time.Duration { return audit.Spent + a.turn(audit) }
+
+// timeLeft — скільки ще може тривати обхід повільного сайту.
+func (a *App) timeLeft(audit *store.Audit) time.Duration {
+	return max(a.pace.Audit, time.Duration(audit.Pages)*time.Second/2) - a.spent(audit)
+}
+
+// shouldYield — чи час пропустити вперед того, хто чекає. Новий сайт чекає одну чергу; два
+// довгих сайти міняються рідше, бо кожне продовження знову читає robots.txt і добирає темп.
+func (a *App) shouldYield(ctx context.Context, audit *store.Audit, progress auditor.Progress) (bool, error) {
+	turn := a.turn(audit)
+	if turn < a.pace.Turn/3 || progress.Ending() {
+		return false, nil
+	}
+	line, err := a.store.Line(ctx, audit.ID)
+	if err != nil || !line.Any {
+		return false, err
+	}
+	return !line.Asked || line.New && turn >= a.pace.Turn || turn >= 3*a.pace.Turn, nil
+}
+
+// maxResumes — скільки разів за одну чергу продовжуємо обхід, який хтось обірвав.
 const maxResumes = 3
 
-// follow показує хід перевірки й чекає її завершення.
+// follow показує хід перевірки й чекає її завершення або черги іншого сайту.
 func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 	shown := map[int64]string{}
 	var refreshed time.Time
-	cut, resumes := false, 0
+	cut, yielding, resumes := false, false, 0
+	var running auditor.Progress // останній хід до паузи: зупинений обхід вже не каже, скільки лишилося
 	for {
 		status, err := a.store.AuditStatus(ctx, audit.ID)
 		if err != nil {
@@ -137,11 +171,14 @@ func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 			return err
 		}
 		late := a.timeLeft(audit) <= 0
+		if yielding && !late && progress.Run.Interrupted() && progress.Run.Done() {
+			return a.pauseAudit(ctx, audit, running)
+		}
 		if progress.Run.Interrupted() && !cut && !late && resumes < maxResumes {
 			err := a.engine.Resume(ctx, audit.Run)
 			if err == nil {
 				resumes++
-				slog.Warn("interrupted audit continues", "audit", audit.ID, "site", audit.Site.Host, "attempt", resumes)
+				slog.Info("audit continues", "audit", audit.ID, "site", audit.Site.Host, "attempt", resumes)
 			} else if !errors.Is(err, auditor.ErrBusy) {
 				return err
 			}
@@ -157,6 +194,7 @@ func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 			// Обхід більше ніхто не веде, тож сам він уже не завершиться.
 			return a.finish(ctx, audit, store.Outcome{Status: store.Failed, Reason: reasonEmpty})
 		}
+		running = progress
 		if !cut && late {
 			// Повільний сайт не має затримувати решту черги: показуємо те, що встигли.
 			cut = true
@@ -164,9 +202,19 @@ func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 				return err
 			}
 		}
+		if !cut && !yielding {
+			if yielding, err = a.shouldYield(ctx, audit, progress); err != nil {
+				return err
+			}
+			if yielding {
+				if err := a.cancelRun(ctx, audit.Run); err != nil {
+					return err
+				}
+			}
+		}
 		if a.now().Sub(refreshed) >= a.pace.Refresh {
 			refreshed = a.now()
-			a.refreshProgress(ctx, audit, progress, shown)
+			a.showProgress(ctx, audit, progressText(audit.Site.Host, progress, audit.Pages, a.timeLeft(audit)), shown)
 		}
 		if !pause(ctx, a.audits, a.pace.Progress) {
 			return ctx.Err()
@@ -174,13 +222,25 @@ func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 	}
 }
 
-func (a *App) refreshProgress(ctx context.Context, audit *store.Audit, progress auditor.Progress, shown map[int64]string) {
+// pauseAudit звільняє SEO Auditor для того, хто чекає. Перевірені сторінки лишаються, і
+// обхід продовжиться з того самого місця.
+func (a *App) pauseAudit(ctx context.Context, audit *store.Audit, progress auditor.Progress) error {
+	paused, err := a.store.PauseAudit(ctx, audit.ID, a.spent(audit))
+	if err != nil || !paused {
+		return err
+	}
+	slog.Info("audit is paused", "audit", audit.ID, "site", audit.Site.Host, "pages", progress.Pages())
+	a.showProgress(ctx, audit, pausedText(audit.Site.Host, progress, audit.Pages), map[int64]string{})
+	return nil
+}
+
+// showProgress оновлює повідомлення про хід перевірки в усіх, хто її чекає.
+func (a *App) showProgress(ctx context.Context, audit *store.Audit, text string, shown map[int64]string) {
 	waiters, err := a.store.Waiters(ctx, audit.ID)
 	if err != nil {
 		failed(ctx, "waiters were not read", err)
 		return
 	}
-	text := progressText(audit.Site.Host, progress, audit.Pages, a.timeLeft(audit))
 	for _, waiter := range waiters {
 		if waiter.Message == 0 || shown[waiter.Chat] == text {
 			continue

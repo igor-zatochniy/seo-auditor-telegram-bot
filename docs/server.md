@@ -53,7 +53,7 @@ scp -r root@SERVER:/opt/seo-auditor-bot/backups .
 
 | Змінна | Що означає |
 | --- | --- |
-| `CONTACT_URL` | Куди веде кнопка «Допомогти з правками»; порожня прибирає її |
+| `CONTACT_URL` | Ваш контакт у звітах PDF і в кнопці «Написати розробнику». Заявки приходять вам і без нього |
 | `OWNER_PAGES`, `OWNER_SITES` | Межі власника |
 | `GUEST_PAGES`, `GUEST_CHECKS_PER_DAY`, `GUEST_SITES` | Межі решти |
 | `AUDITOR_VERSION` | Коміт SEO Auditor; без неї діє версія, перевірена з цим ботом |
