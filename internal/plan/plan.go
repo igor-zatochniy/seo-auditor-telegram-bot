@@ -63,8 +63,10 @@ type Result struct {
 	Tiles    []Tile `json:"tiles,omitempty"`
 	Legend   Legend `json:"legend"`
 	// PageLimit — перевірка зупинилася на ліміті сторінок, далі сайт не дивилися.
-	PageLimit int             `json:"page_limit,omitempty"`
-	Partial   bool            `json:"partial,omitempty"`
+	PageLimit int  `json:"page_limit,omitempty"`
+	Partial   bool `json:"partial,omitempty"`
+	// Cut — бот зупинив обхід, бо сайт віддавав сторінки надто повільно.
+	Cut       bool            `json:"cut,omitempty"`
 	Notice    *auditor.Notice `json:"notice,omitempty"`
 	NotOpened int             `json:"not_opened,omitempty"`
 }

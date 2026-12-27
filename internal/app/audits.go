@@ -151,7 +151,7 @@ func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 			continue
 		}
 		if progress.Run.Done() {
-			return a.complete(ctx, audit, cut)
+			return a.complete(ctx, audit, cut || late && progress.Run.Interrupted())
 		}
 		if progress.Run.Interrupted() {
 			// Обхід більше ніхто не веде, тож сам він уже не завершиться.
@@ -216,11 +216,11 @@ func (a *App) complete(ctx context.Context, audit *store.Audit, cut bool) error 
 		return a.finish(ctx, audit, store.Outcome{Status: store.Failed, Reason: failureReason(report)})
 	}
 	result := plan.Build(overview, nil)
-	result.Partial = result.Partial || cut
+	result.Partial, result.Cut = result.Partial || cut, cut
 	outcome := store.Outcome{Status: store.Done, Result: &result}
 	if since := report.Since; since != nil && (since.Gone != nil || len(since.Fresh) > 0) {
 		changed := plan.Build(overview, since)
-		changed.Partial = result.Partial
+		changed.Partial, changed.Cut = result.Partial, result.Cut
 		outcome.Changed, outcome.SinceRun = &changed, since.ID
 	}
 	return a.finish(ctx, audit, outcome)

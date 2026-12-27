@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,9 +160,20 @@ func TestOwnerChecksSiteAndReadsFixes(t *testing.T) {
 	if engine.started[0] != "https://www.shop.example.com/" || engine.pages[0] != 500 {
 		t.Fatalf("started %v with %v pages", engine.started, engine.pages)
 	}
-	for _, message := range b.telegram.messages {
-		if strings.Contains(message.Text, "у черзі") && !message.Deleted || strings.Contains(message.Text, "Перевіряю") && !message.Deleted {
-			t.Fatalf("progress message is still there: %q", message.Text)
+	// Бот прибирає повідомлення про хід перевірки одразу після того, як надіслав результат.
+	progress := func() string {
+		b.telegram.mu.Lock()
+		defer b.telegram.mu.Unlock()
+		for _, message := range b.telegram.messages {
+			if !message.Deleted && (strings.Contains(message.Text, "у черзі") || strings.Contains(message.Text, "Перевіряю")) {
+				return message.Text
+			}
+		}
+		return ""
+	}
+	for deadline := time.Now().Add(5 * time.Second); progress() != ""; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("progress message is still there: %q", progress())
 		}
 	}
 
@@ -474,6 +486,30 @@ func TestAuditSurvivesEngineRestart(t *testing.T) {
 			}
 		})
 		b.stop()
+	}
+}
+
+// Повільний сайт: коли час вийшов, бот показує оцінку за вже відкритими сторінками й каже скільки їх.
+func TestSlowSiteIsCut(t *testing.T) {
+	partial := report(94)
+	partial.Overview.PageLimit, partial.Overview.Partial = 2000, "Перевірено не весь сайт."
+	engine := &fakeEngine{hold: true, reports: []auditor.Report{partial}}
+	var late atomic.Bool
+	b := start(t, engine, func(b *bench) {
+		b.app.now = func() time.Time {
+			if late.Load() {
+				return time.Now().Add(2 * time.Hour)
+			}
+			return time.Now()
+		}
+	})
+	b.claim(t)
+	b.telegram.write(owner, "shop.example.com")
+	b.telegram.wait(t, owner, "Сторінок: ")
+	late.Store(true)
+	result := b.telegram.wait(t, owner, "shop.example.com: 94 зі 100")
+	if text := strings.ReplaceAll(result.Text, "\u00a0", " "); !strings.Contains(text, "встиг відкрити 40 сторінок") || strings.Contains(text, "2 000") {
+		t.Fatalf("the result does not say how much was checked: %s", text)
 	}
 }
 

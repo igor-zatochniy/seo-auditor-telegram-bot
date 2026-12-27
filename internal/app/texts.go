@@ -200,6 +200,8 @@ func promise(result *plan.Result, now int) string {
 
 func caveat(result *plan.Result) string {
 	switch {
+	case result.Cut:
+		return "Сайт віддає сторінки повільно, тому встиг відкрити " + plan.Count(result.Pages, "сторінку", "сторінки", "сторінок") + ". Увесь сайт перевіряє програма для Windows."
 	case result.PageLimit > 0:
 		return "Перевірено перші " + plan.Count(result.PageLimit, "сторінку", "сторінки", "сторінок") + ". Увесь сайт перевіряє програма для Windows."
 	case result.Partial:

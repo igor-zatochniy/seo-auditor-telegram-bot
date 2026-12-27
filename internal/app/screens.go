@@ -144,7 +144,7 @@ func (a *App) scoreScreen(v *view) (telegram.Outgoing, error) {
 	if len(extra) > 0 {
 		keyboard = append(keyboard, extra)
 	}
-	if result.PageLimit > 0 {
+	if result.PageLimit > 0 || result.Cut {
 		keyboard = append(keyboard, []telegram.Button{a.programButton()})
 	}
 	return telegram.Outgoing{Text: a.resultText(v.audit, result, v.previous), Photo: picture, Keyboard: keyboard}, nil
