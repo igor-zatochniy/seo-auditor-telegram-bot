@@ -24,10 +24,20 @@ type Run struct {
 	Failed     int        `json:"failed"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at"`
+	Resumable  bool       `json:"resumable"`
+}
+
+// Interrupted каже, що обхід обірвав перезапуск або збій самого SEO Auditor і його можна
+// продовжити. Після збою стан лишається «триває», хоча працювати вже нікому.
+func (r Run) Interrupted() bool {
+	return r.Resumable && (r.Status == StatusRunning || r.Status == "canceled" || r.Status == "abandoned")
 }
 
 // Done каже, чи завершився аудит: успішно, з помилками або зупиненим.
 func (r Run) Done() bool { return r.Status != StatusRunning }
+
+// Pages — скільки сторінок уже перевірено.
+func (p Progress) Pages() int { return p.Counts["completed"] + p.Counts["failed"] }
 
 type Notice struct {
 	Kind string `json:"kind"`
@@ -36,12 +46,15 @@ type Notice struct {
 	HTTP int    `json:"http,omitempty"`
 }
 
+// Progress — хід аудиту. Successful і Failed у Run SEO Auditor заповнює лише наприкінці,
+// тому перевірені сторінки під час обходу рахуємо за Counts.
 type Progress struct {
-	Run              Run    `json:"run"`
-	Offline          string `json:"offline_host"`
-	Throttled        string `json:"throttled_host"`
-	Remaining        int    `json:"remaining"`
-	RemainingSeconds int    `json:"remaining_seconds"`
+	Run              Run            `json:"run"`
+	Counts           map[string]int `json:"counts"`
+	Offline          string         `json:"offline_host"`
+	Throttled        string         `json:"throttled_host"`
+	Remaining        int            `json:"remaining"`
+	RemainingSeconds int            `json:"remaining_seconds"`
 	Resources        *struct {
 		Total   int `json:"total"`
 		Checked int `json:"checked"`

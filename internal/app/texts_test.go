@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"html"
 	"strings"
 	"testing"
@@ -49,15 +50,26 @@ func TestTimeWords(t *testing.T) {
 	}
 }
 
-// Сайт, який стримує запити, не має виглядати як завислий бот.
-func TestProgressNamesSlowSites(t *testing.T) {
-	progress := auditor.Progress{Throttled: "site.ua"}
-	if text := progressText("site.ua", progress, 200); !strings.Contains(text, "просить зачекати") {
-		t.Errorf("the first pause is not explained: %s", text)
+// Повільний сайт не має виглядати як завислий бот: сторінки рахуються під час обходу.
+func TestProgressText(t *testing.T) {
+	var progress auditor.Progress
+	raw := `{"run":{"status":"running","total":610,"successful":0,"failed":0},"counts":{"completed":478,"failed":2,"pending":120,"running":10},
+		"remaining":1520,"remaining_seconds":3800,"throttled_host":"site.ua"}`
+	if err := json.Unmarshal([]byte(raw), &progress); err != nil {
+		t.Fatal(err)
 	}
-	progress.Run = auditor.Run{Total: 80, Successful: 12}
-	if text := progressText("site.ua", progress, 200); !strings.Contains(text, "йду повільніше") || !strings.Contains(text, "12") {
-		t.Errorf("the slower pace is not explained: %s", text)
+	show := func(left time.Duration) string {
+		return strings.ReplaceAll(progressText("site.ua", progress, 2000, left), "\u00a0", " ")
+	}
+	if text := show(20 * time.Minute); !strings.Contains(text, "480 із 2 000") || !strings.Contains(text, "За 20 хвилин покажу оцінку") {
+		t.Errorf("a slow site: %s", text)
+	}
+	if text := show(2 * time.Hour); !strings.Contains(text, "близько 63 хвилин") || !strings.Contains(text, "йду повільніше") {
+		t.Errorf("a site with a limit: %s", text)
+	}
+	progress.Counts = nil
+	if text := show(time.Hour); !strings.Contains(text, "просить зачекати") {
+		t.Errorf("the first pause: %s", text)
 	}
 }
 

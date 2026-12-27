@@ -188,6 +188,11 @@ func (c *Client) Cancel(ctx context.Context, id string) error {
 	return c.decode(ctx, http.MethodPost, "/api/audits/"+id+"/cancel", struct{}{}, nil)
 }
 
+// Resume продовжує перерваний обхід із того місця, де він зупинився.
+func (c *Client) Resume(ctx context.Context, id string) error {
+	return c.decode(ctx, http.MethodPost, "/api/audits/"+id+"/resume", struct{}{}, nil)
+}
+
 func (c *Client) Delete(ctx context.Context, id string) error {
 	err := c.decode(ctx, http.MethodDelete, "/api/audits/"+id, struct{}{}, nil)
 	if errors.Is(err, ErrNotFound) {

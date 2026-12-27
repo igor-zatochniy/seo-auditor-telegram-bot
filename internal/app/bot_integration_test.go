@@ -31,7 +31,10 @@ type fakeEngine struct {
 	pages    []int
 	canceled map[string]bool
 	deleted  []string
-	steps    map[string]int
+	// broken — стан аудиту, який обірвав перезапуск SEO Auditor; resumed рахує продовження.
+	broken  string
+	resumed int
+	steps   map[string]int
 	// hold не дає аудиту завершитися, доки тест не дозволить.
 	hold    bool
 	err     error
@@ -55,13 +58,26 @@ func (e *fakeEngine) Progress(_ context.Context, id string) (auditor.Progress, e
 		e.steps = map[string]int{}
 	}
 	e.steps[id]++
-	run := auditor.Run{ID: id, Status: auditor.StatusRunning, Total: 40, Successful: min(40, e.steps[id]*7)}
+	// Як і справжній SEO Auditor, під час обходу рахує сторінки в Counts, а не в Run.
+	run := auditor.Run{ID: id, Status: auditor.StatusRunning, Total: 40}
+	done := min(40, e.steps[id]*7)
 	if e.canceled[id] {
 		run.Status = "canceled"
 	} else if !e.hold && e.steps[id] > 6 {
 		run.Status = "completed"
 	}
-	return auditor.Progress{Run: run}, nil
+	if e.broken != "" {
+		run.Status, run.Resumable = e.broken, true
+	}
+	return auditor.Progress{Run: run, Counts: map[string]int{"completed": done}, Remaining: 40 - done}, nil
+}
+
+func (e *fakeEngine) Resume(context.Context, string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.broken = ""
+	e.resumed++
+	return nil
 }
 
 func (e *fakeEngine) Report(_ context.Context, id string) (*auditor.Report, error) {
@@ -439,6 +455,25 @@ func TestAuditSurvivesRestart(t *testing.T) {
 	b.telegram.wait(t, owner, "shop.example.com: 90 зі 100")
 	if engine.count() != 1 {
 		t.Fatalf("the audit started %d times", engine.count())
+	}
+}
+
+// Після збою SEO Auditor лишає аудит у стані «триває», після перезапуску — «скасовано».
+func TestAuditSurvivesEngineRestart(t *testing.T) {
+	for _, state := range []string{auditor.StatusRunning, "canceled", "abandoned"} {
+		engine := &fakeEngine{hold: true, reports: []auditor.Report{report(90)}}
+		b := start(t, engine, nil)
+		b.claim(t)
+		b.telegram.write(owner, "shop.example.com")
+		b.telegram.wait(t, owner, "Сторінок: ")
+		engine.set(func() { engine.broken, engine.hold = state, false })
+		b.telegram.wait(t, owner, "shop.example.com: 90 зі 100")
+		engine.set(func() {
+			if engine.resumed != 1 || len(engine.started) != 1 {
+				t.Fatalf("%s: resumed %d times, started %d times", state, engine.resumed, len(engine.started))
+			}
+		})
+		b.stop()
 	}
 }
 

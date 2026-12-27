@@ -108,10 +108,11 @@ func failureText(audit *store.Audit) string {
 	return "Не вдалося перевірити " + site + ". Спробуйте ще раз пізніше."
 }
 
-// progressText — повідомлення, яке змінюється, доки триває перевірка.
-func progressText(name string, progress auditor.Progress, limit int) string {
+// progressText — повідомлення, яке змінюється, доки триває перевірка. left — скільки часу
+// лишилося до межі, після якої бот показує оцінку за вже перевіреними сторінками.
+func progressText(name string, progress auditor.Progress, limit int, left time.Duration) string {
 	site := "Перевіряю " + bold(host(name)) + "\n\n"
-	done, total := progress.Run.Successful+progress.Run.Failed, min(progress.Run.Total, limit)
+	done := progress.Pages()
 	switch {
 	case progress.Offline != "":
 		return site + "Сайт перестав відповідати. Чекаю, доки він повернеться."
@@ -122,12 +123,16 @@ func progressText(name string, progress auditor.Progress, limit int) string {
 	case done == 0:
 		return site + "Читаю головну сторінку і sitemap"
 	}
-	text := site + "Сторінок: " + plan.Number(done) + " із " + plan.Number(max(done, total))
-	if progress.RemainingSeconds >= 45 {
-		text += "\nЛишилося близько " + lastedGenitive(time.Duration(progress.RemainingSeconds)*time.Second)
+	text := site + "Сторінок: " + plan.Number(done) + " із " + plan.Number(max(done, min(done+progress.Remaining, limit)))
+	remaining := time.Duration(progress.RemainingSeconds) * time.Second
+	if remaining > left && left > 0 {
+		return text + "\n\nСайт віддає сторінки повільно. За " + lasted(left) + " покажу оцінку за тими, які встигну відкрити."
+	}
+	if remaining >= 45*time.Second {
+		text += "\nЛишилося близько " + lastedGenitive(remaining)
 	}
 	if progress.Throttled != "" {
-		text += "\nСайт просить не поспішати, тому йду повільніше."
+		text += "\n\nСайт просить не поспішати, тому йду повільніше."
 	}
 	return text
 }

@@ -104,11 +104,23 @@ func (a *App) cancelRun(ctx context.Context, run string) error {
 	return nil
 }
 
+// timeLeft — скільки ще може тривати обхід, щоб повільний сайт не затримав решту черги.
+func (a *App) timeLeft(audit *store.Audit) time.Duration {
+	limit := max(a.pace.Audit, time.Duration(audit.Pages)*time.Second/2)
+	if audit.Started == nil {
+		return limit
+	}
+	return limit - a.now().Sub(*audit.Started)
+}
+
+// maxResumes — скільки разів продовжуємо обхід, який обірвав перезапуск SEO Auditor.
+const maxResumes = 3
+
 // follow показує хід перевірки й чекає її завершення.
 func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 	shown := map[int64]string{}
 	var refreshed time.Time
-	cut := false
+	cut, resumes := false, 0
 	for {
 		status, err := a.store.AuditStatus(ctx, audit.ID)
 		if err != nil {
@@ -124,10 +136,28 @@ func (a *App) follow(ctx context.Context, audit *store.Audit) error {
 		if err != nil {
 			return err
 		}
+		late := a.timeLeft(audit) <= 0
+		if progress.Run.Interrupted() && !cut && !late && resumes < maxResumes {
+			err := a.engine.Resume(ctx, audit.Run)
+			if err == nil {
+				resumes++
+				slog.Warn("interrupted audit continues", "audit", audit.ID, "site", audit.Site.Host, "attempt", resumes)
+			} else if !errors.Is(err, auditor.ErrBusy) {
+				return err
+			}
+			if !pause(ctx, a.audits, a.pace.Progress) {
+				return ctx.Err()
+			}
+			continue
+		}
 		if progress.Run.Done() {
 			return a.complete(ctx, audit, cut)
 		}
-		if !cut && audit.Started != nil && a.now().Sub(*audit.Started) > max(a.pace.Audit, time.Duration(audit.Pages)*time.Second/2) {
+		if progress.Run.Interrupted() {
+			// Обхід більше ніхто не веде, тож сам він уже не завершиться.
+			return a.finish(ctx, audit, store.Outcome{Status: store.Failed, Reason: reasonEmpty})
+		}
+		if !cut && late {
 			// Повільний сайт не має затримувати решту черги: показуємо те, що встигли.
 			cut = true
 			if err := a.cancelRun(ctx, audit.Run); err != nil {
@@ -150,7 +180,7 @@ func (a *App) refreshProgress(ctx context.Context, audit *store.Audit, progress 
 		failed(ctx, "waiters were not read", err)
 		return
 	}
-	text := progressText(audit.Site.Host, progress, audit.Pages)
+	text := progressText(audit.Site.Host, progress, audit.Pages, a.timeLeft(audit))
 	for _, waiter := range waiters {
 		if waiter.Message == 0 || shown[waiter.Chat] == text {
 			continue

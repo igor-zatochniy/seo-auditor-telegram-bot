@@ -22,6 +22,7 @@ type Engine interface {
 	Progress(ctx context.Context, id string) (auditor.Progress, error)
 	Report(ctx context.Context, id string) (*auditor.Report, error)
 	Cancel(ctx context.Context, id string) error
+	Resume(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	Export(ctx context.Context, id, format string, limit int64) ([]byte, error)
 }
