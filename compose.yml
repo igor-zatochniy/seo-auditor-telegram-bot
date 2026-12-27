@@ -53,6 +53,10 @@ services:
       postgres: { condition: service_healthy }
     mem_limit: 32m
     networks: [private, internet]
+    # Фаєрвол пускає назовні лише TCP. Без цих рядків імена сайтів не розпізнаються на серверах,
+    # де Docker питає DNS через UDP прямо з контейнера.
+    dns: [1.1.1.1, 8.8.8.8]
+    dns_opt: [use-vc]
 
   auditor:
     <<: *limits

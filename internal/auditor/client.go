@@ -108,6 +108,45 @@ func (c *Client) Ready(ctx context.Context) error {
 	return c.decode(ctx, http.MethodGet, "/readyz", nil, nil)
 }
 
+// Reach відкриває одну сторінку сайту самим SEO Auditor. Він виходить в інтернет через власний
+// фаєрвол, тому відповідь боту чи серверу ще не означає, що сайти відкриваються і йому.
+func (c *Client) Reach(ctx context.Context, address string) error {
+	run, err := c.Start(ctx, address, 1, false)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Пробний аудит не лишаємо в історії, навіть якщо час на перевірку вийшов.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		_ = c.Cancel(ctx, run)
+		for c.Delete(ctx, run) != nil && ctx.Err() == nil {
+			time.Sleep(time.Second)
+		}
+	}()
+	for {
+		report, err := c.Report(ctx, run)
+		if err == nil {
+			for _, section := range report.Overview.Sections {
+				for _, page := range section.Pages {
+					if page.Code > 0 {
+						return nil
+					}
+				}
+			}
+			return fmt.Errorf("auditor cannot open %s", address)
+		}
+		if !errors.Is(err, ErrNotReady) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 // Start запускає обхід сайту й повертає номер аудиту. Обережна швидкість — до 4 запитів на
 // секунду: чужий сайт не помітить навантаження.
 func (c *Client) Start(ctx context.Context, address string, pages int, fast bool) (string, error) {

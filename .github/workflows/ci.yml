@@ -89,12 +89,13 @@ jobs:
         run: sed -e 's/^TELEGRAM_BOT_TOKEN=$/&123:test/' -e "s/^\([A-Z_]*\(CODE\|TOKEN\|KEY\|PASSWORD\)\)=$/\1=$(openssl rand -hex 32)/" .env.example >.env
       - name: Build and start everything except the bot
         run: docker compose up -d --build --wait --wait-timeout 300 postgres egress-guard auditor
-      - name: Bot reaches the database and SEO Auditor
+      - name: Bot reaches the database, SEO Auditor reaches websites
         run: |
           docker compose build bot
           docker compose run --rm --no-deps bot check | tee check.txt || true
           grep -x 'База: працює' check.txt
           grep -x 'SEO Auditor: працює' check.txt
+          grep -x 'Сайти для SEO Auditor: працює' check.txt
       - name: Nothing is published to the internet
         run: test -z "$(docker compose ps --format '{{range .Publishers}}{{if .PublishedPort}}{{.PublishedPort}} {{end}}{{end}}' | tr -d ' \n')"
       - name: Show logs

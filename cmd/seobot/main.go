@@ -58,23 +58,30 @@ func run() error {
 	return bot.Run(ctx)
 }
 
-// check — команда для сервера: що з трьох частин працює, а що ні.
+// check — команда для сервера: що працює, а що ні.
 func check(cfg config.Config) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	engine := auditor.NewClient(cfg.AuditorURL, cfg.AuditorToken)
 	var problems error
 	for _, part := range []struct {
 		name string
 		ask  func() error
 	}{
 		{"База", func() error { return store.Reach(ctx, cfg.DatabaseURL) }},
-		{"SEO Auditor", func() error { return auditor.NewClient(cfg.AuditorURL, cfg.AuditorToken).Ready(ctx) }},
+		{"SEO Auditor", func() error { return engine.Ready(ctx) }},
+		{"Сайти для SEO Auditor", func() error { return engine.Reach(ctx, "https://example.com/") }},
 		{"Telegram", func() error {
 			_, err := telegram.New(cfg.TelegramURL, cfg.Token).Me(ctx)
 			return err
 		}},
 	} {
-		if err := part.ask(); err != nil {
+		err := part.ask()
+		if errors.Is(err, auditor.ErrBusy) {
+			fmt.Println(part.name + ": саме триває перевірка сайту, спробуйте після неї")
+			continue
+		}
+		if err != nil {
 			problems = errors.Join(problems, fmt.Errorf("%s: %w", part.name, err))
 			fmt.Println(part.name + ": не відповідає")
 			continue

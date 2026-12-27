@@ -49,6 +49,18 @@ func TestTimeWords(t *testing.T) {
 	}
 }
 
+// Сайт, який стримує запити, не має виглядати як завислий бот.
+func TestProgressNamesSlowSites(t *testing.T) {
+	progress := auditor.Progress{Throttled: "site.ua"}
+	if text := progressText("site.ua", progress, 200); !strings.Contains(text, "просить зачекати") {
+		t.Errorf("the first pause is not explained: %s", text)
+	}
+	progress.Run = auditor.Run{Total: 80, Successful: 12}
+	if text := progressText("site.ua", progress, 200); !strings.Contains(text, "йду повільніше") || !strings.Contains(text, "12") {
+		t.Errorf("the slower pace is not explained: %s", text)
+	}
+}
+
 func TestLongTextsFitTelegram(t *testing.T) {
 	fix := plan.Fix{Act: strings.Repeat("дія ", 20), Why: strings.Repeat("чому <це> ", 90), Fix: strings.Repeat("як ", 400), Want: "добре"}
 	visible := func(text string) int {

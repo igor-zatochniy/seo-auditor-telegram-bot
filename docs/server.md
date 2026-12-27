@@ -6,7 +6,7 @@
 | --- | --- |
 | `./bot.sh` | Встановлює або запускає знову |
 | `./bot.sh update` | Копія бази, нова версія з GitHub, перезапуск |
-| `./bot.sh check` | Чи відповідають база, SEO Auditor і Telegram |
+| `./bot.sh check` | Чи відповідають база, SEO Auditor і Telegram та чи відкриває SEO Auditor сайти |
 | `./bot.sh status` | Стан контейнерів |
 | `./bot.sh logs` | Журнал бота й SEO Auditor |
 | `./bot.sh backup` | Копія бази бота в `backups/` |

@@ -117,12 +117,17 @@ func progressText(name string, progress auditor.Progress, limit int) string {
 		return site + "Сайт перестав відповідати. Чекаю, доки він повернеться."
 	case progress.Resources != nil && progress.Resources.Total > 0:
 		return site + "Сторінки готові. Перевіряю картинки й посилання: " + plan.Number(progress.Resources.Checked) + " із " + plan.Number(progress.Resources.Total)
+	case done == 0 && progress.Throttled != "":
+		return site + "Сайт просить зачекати між запитами. Роблю паузи й пробую знову. Якщо він не пустить і за 10 хвилин, скажу про це."
 	case done == 0:
 		return site + "Читаю головну сторінку і sitemap"
 	}
 	text := site + "Сторінок: " + plan.Number(done) + " із " + plan.Number(max(done, total))
 	if progress.RemainingSeconds >= 45 {
 		text += "\nЛишилося близько " + lastedGenitive(time.Duration(progress.RemainingSeconds)*time.Second)
+	}
+	if progress.Throttled != "" {
+		text += "\nСайт просить не поспішати, тому йду повільніше."
 	}
 	return text
 }
