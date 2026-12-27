@@ -37,6 +37,7 @@ const (
 	stateOwner  = "owner"
 	stateOpen   = "open"
 	stateInvite = "invite"
+	stateAvatar = "avatar"
 )
 
 // receive читає повідомлення Telegram. Один чат завжди потрапляє в ту саму чергу, тому

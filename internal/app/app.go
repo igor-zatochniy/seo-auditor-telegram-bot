@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	_ "embed" // аватар бота
 	"errors"
 	"log/slog"
 	"sync"
@@ -79,12 +80,37 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.bot.SetProfile(ctx, profile()); err != nil {
 		slog.Warn("bot profile was not updated", "error", err)
 	}
+	if err := a.setAvatar(ctx, me.ID); err != nil {
+		slog.Warn("bot avatar was not set", "error", err)
+	}
 	var group sync.WaitGroup
 	for _, loop := range []func(context.Context){a.receive, a.runAudits, a.sendNotes, a.watch, a.schedule, a.tidy} {
 		group.Go(func() { loop(ctx) })
 	}
 	group.Wait()
 	return nil
+}
+
+//go:embed avatar.jpg
+var avatar []byte
+
+// setAvatar ставить аватар один раз і лише боту без аватара: той, що власник вибрав у
+// BotFather або прибрав, лишається як є.
+func (a *App) setAvatar(ctx context.Context, bot int64) error {
+	done, err := a.store.State(ctx, stateAvatar)
+	if err != nil || done == id(bot) {
+		return err
+	}
+	exists, err := a.bot.HasPhoto(ctx, bot)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := a.bot.SetPhoto(ctx, avatar); err != nil {
+			return err
+		}
+	}
+	return a.store.SetState(ctx, stateAvatar, id(bot))
 }
 
 // connect чекає на Telegram: після перезавантаження сервера мережа з'являється не одразу.

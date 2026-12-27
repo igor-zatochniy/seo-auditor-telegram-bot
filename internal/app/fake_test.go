@@ -56,6 +56,7 @@ type fakeTelegram struct {
 	nextID   int64
 	messages []*chatMessage
 	answers  []string
+	avatars  [][]byte
 	// refuse повертає код і опис відмови для методу; 0 — прийняти.
 	refuse func(method string, chat int64) (int, string)
 }
@@ -70,7 +71,7 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 	method := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
 	params := map[string]json.RawMessage{}
-	var photo, content []byte
+	var photo, content, avatar []byte
 	file := ""
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
@@ -88,9 +89,12 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 		for name, files := range r.MultipartForm.File {
 			opened, _ := files[0].Open()
 			raw, _ := io.ReadAll(opened)
-			if name == "photo" {
+			switch name {
+			case "photo":
 				photo = raw
-			} else {
+			case "avatar":
+				avatar = raw
+			default:
 				content, file = raw, files[0].Filename
 			}
 		}
@@ -157,6 +161,15 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 	switch method {
 	case "getMe":
 		reply(telegram.User{ID: 1, Username: "seo_auditor_bot"})
+	case "getUserProfilePhotos":
+		reply(map[string]any{"total_count": len(f.avatars)})
+	case "setMyProfilePhoto":
+		if string(params["photo"]) != `{"photo":"attach://avatar","type":"static"}` {
+			reject(400, "Bad Request: wrong photo")
+			return
+		}
+		f.avatars = append(f.avatars, avatar)
+		reply(true)
 	case "sendMessage", "sendPhoto", "sendDocument":
 		f.nextID++
 		message := &chatMessage{ID: f.nextID, Chat: number("chat_id"), Text: text("text") + text("caption"), Photo: photo, File: file, Content: content, Keyboard: markup.Rows, Silent: string(params["disable_notification"]) == "true"}

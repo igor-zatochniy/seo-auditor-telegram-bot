@@ -302,6 +302,20 @@ func (c *Client) Typing(ctx context.Context, chat int64, action string) error {
 	return c.call(ctx, "sendChatAction", map[string]any{"chat_id": chat, "action": action}, nil, nil)
 }
 
+// HasPhoto каже, чи є в бота аватар.
+func (c *Client) HasPhoto(ctx context.Context, bot int64) (bool, error) {
+	var photos struct {
+		Total int `json:"total_count"`
+	}
+	err := c.call(ctx, "getUserProfilePhotos", map[string]any{"user_id": bot, "limit": 1}, nil, &photos)
+	return photos.Total > 0, err
+}
+
+// SetPhoto ставить аватар бота; Telegram приймає лише JPEG.
+func (c *Client) SetPhoto(ctx context.Context, picture []byte) error {
+	return c.call(ctx, "setMyProfilePhoto", map[string]any{"photo": map[string]any{"type": "static", "photo": "attach://avatar"}}, &file{"avatar", "avatar.jpg", picture}, nil)
+}
+
 type Command struct {
 	Command     string `json:"command"`
 	Description string `json:"description"`

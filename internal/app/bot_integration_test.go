@@ -3,10 +3,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +177,36 @@ func TestOwnerChecksSiteAndReadsFixes(t *testing.T) {
 	}
 	if engine.count() != 1 {
 		t.Fatalf("the site was audited %d times", engine.count())
+	}
+}
+
+func TestAvatarIsSetOnce(t *testing.T) {
+	b := start(t, &fakeEngine{}, nil)
+	b.claim(t)
+	b.stop()
+	b.telegram.mu.Lock()
+	if len(b.telegram.avatars) != 1 {
+		t.Fatalf("avatar was set %d times", len(b.telegram.avatars))
+	}
+	if picture, kind, err := image.DecodeConfig(bytes.NewReader(b.telegram.avatars[0])); err != nil || kind != "jpeg" || picture.Width != picture.Height {
+		t.Fatalf("avatar is %s %dx%d: %v", kind, picture.Width, picture.Height, err)
+	}
+	// Власник прибрав аватар: після перезапуску бот не повертає його.
+	b.telegram.avatars = nil
+	b.telegram.mu.Unlock()
+	if err := b.app.setAvatar(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.telegram.avatars) != 0 {
+		t.Fatal("the bot put the avatar back")
+	}
+	// Інший бот на тому самому сервері вже має власний аватар.
+	b.telegram.avatars = [][]byte{nil}
+	if err := b.app.setAvatar(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.telegram.avatars) != 1 {
+		t.Fatal("the bot replaced the avatar chosen by the owner")
 	}
 }
 
