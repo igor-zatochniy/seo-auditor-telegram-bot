@@ -633,6 +633,25 @@ func TestPausedAudit(t *testing.T) {
 	})
 }
 
+// Захист від ботів — не те саме, що сайт, який не відповідає: людина має знати, що робити.
+func TestProtectedSiteIsExplained(t *testing.T) {
+	protected := report(0)
+	protected.Overview.Score = nil
+	protected.Overview.NotChecked = &auditor.Issue{Count: 1, Rows: []auditor.Row{{URL: "https://shop.example.com/", Found: "Захист сайту показав аудитору перевірку на робота замість сторінки"}}}
+	var section auditor.Section
+	if err := json.Unmarshal([]byte(`{"name":"/","pages":[[1,"/",0,1]]}`), &section); err != nil {
+		t.Fatal(err)
+	}
+	protected.Overview.Sections = []auditor.Section{section}
+	b := start(t, &fakeEngine{reports: []auditor.Report{protected}}, nil)
+	b.claim(t)
+	b.telegram.write(owner, "shop.example.com")
+	failure := b.telegram.wait(t, owner, "захист від ботів")
+	if !strings.Contains(failure.Text, "Cloudflare") || len(failure.Keyboard) != 1 || failure.Keyboard[0][0].Text != "Програма для Windows" {
+		t.Fatalf("failure = %q %+v", failure.Text, failure.Keyboard)
+	}
+}
+
 func TestQueueOrder(t *testing.T) {
 	database := testDatabase(t)
 	ctx := t.Context()

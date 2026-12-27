@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/auditor"
@@ -307,6 +308,14 @@ func failureReason(report *auditor.Report) string {
 			return reasonThrottled
 		case auditor.NoticeExternal:
 			return reasonExternal
+		}
+	}
+	if missed := report.Overview.NotChecked; missed != nil {
+		for _, row := range missed.Rows {
+			// Сайт відповів, але не сторінкою, а перевіркою на робота чи обмеженням запитів.
+			if strings.Contains(row.Found, "Захист сайту") || strings.Contains(row.Found, "обмежив кількість запитів") {
+				return reasonThrottled
+			}
 		}
 	}
 	for _, issue := range report.Overview.Issues {

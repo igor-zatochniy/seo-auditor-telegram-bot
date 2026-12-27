@@ -82,7 +82,11 @@ func (a *App) sendNote(ctx context.Context, note store.Note) error {
 		if audit.Status == store.Done {
 			err = a.deliver(ctx, note.Chat, audit)
 		} else {
-			_, err = a.send(ctx, note.Chat, telegram.Outgoing{Text: failureText(audit)})
+			failure := telegram.Outgoing{Text: failureText(audit)}
+			if audit.Reason == reasonThrottled {
+				failure.Keyboard = telegram.Keyboard{{a.programButton()}}
+			}
+			_, err = a.send(ctx, note.Chat, failure)
 		}
 		if err == nil && data.Message != 0 {
 			// Хід перевірки більше не потрібен. Якщо видалити не вийшло, повідомлення просто лишиться.
