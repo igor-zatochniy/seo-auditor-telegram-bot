@@ -1,0 +1,119 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: go checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./... && go vet -tags integration ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.5.0 ./...
+      - name: Check server scripts
+        run: shellcheck bot.sh deploy/*.sh
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12.0
+          args: --build-tags integration
+
+  integration:
+    name: chat scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bot
+          POSTGRES_PASSWORD: integration_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Run the bot against PostgreSQL and a fake Telegram
+        env:
+          INTEGRATION_DATABASE_URL: postgres://bot:integration_password@127.0.0.1:5432/bot?sslmode=disable
+        run: go test -race -tags integration ./internal/app
+
+  stack:
+    name: server stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create test settings
+        run: sed -e 's/^TELEGRAM_BOT_TOKEN=$/&123:test/' -e "s/^\([A-Z_]*\(CODE\|TOKEN\|KEY\|PASSWORD\)\)=$/\1=$(openssl rand -hex 32)/" .env.example >.env
+      - name: Build and start everything except the bot
+        run: docker compose up -d --build --wait --wait-timeout 300 postgres egress-guard auditor
+      - name: Bot reaches the database and SEO Auditor
+        run: |
+          docker compose build bot
+          docker compose run --rm --no-deps bot check | tee check.txt || true
+          grep -x 'База: працює' check.txt
+          grep -x 'SEO Auditor: працює' check.txt
+      - name: Nothing is published to the internet
+        run: test -z "$(docker compose ps --format '{{range .Publishers}}{{if .PublishedPort}}{{.PublishedPort}} {{end}}{{end}}' | tr -d ' \n')"
+      - name: Show logs
+        if: failure()
+        run: docker compose logs --tail 100
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Scan complete Git history
+        uses: docker://ghcr.io/gitleaks/gitleaks:v8.24.3
+        with:
+          args: git --redact --verbose --log-opts=--all .
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: /github/workspace

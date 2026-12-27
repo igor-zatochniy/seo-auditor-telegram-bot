@@ -1,0 +1,119 @@
+# Бот, SEO Auditor і база на одному сервері. Жоден порт не відкривається назовні:
+# бот сам забирає повідомлення в Telegram.
+name: seo-auditor-bot
+
+x-limits: &limits
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+x-auditor-source: &auditor-source https://github.com/igor-zatochniy/seo-auditor.git#${AUDITOR_VERSION:-f5141e635e290797db395832d7b4d0059137c79c}
+
+services:
+  postgres:
+    <<: *limits
+    build: { context: *auditor-source, dockerfile: Dockerfile.postgres }
+    image: seo-auditor-bot/postgres
+    environment:
+      POSTGRES_USER: auditor
+      POSTGRES_PASSWORD: ${AUDITOR_DB_PASSWORD:?run ./bot.sh first}
+      POSTGRES_DB: auditor
+      BOT_DB_PASSWORD: ${BOT_DB_PASSWORD:?run ./bot.sh first}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./deploy/create-bot-database.sh:/docker-entrypoint-initdb.d/bot.sh:ro
+    healthcheck:
+      # Поки під час першого запуску створюються бази, сервер слухає лише локальний сокет, а не мережу.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bot", "-d", "bot"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+    networks: [private]
+
+  # Фаєрвол SEO Auditor: пускає його лише в інтернет і до бази, але не в приватні мережі.
+  egress-guard:
+    <<: *limits
+    build: { context: *auditor-source, dockerfile: Dockerfile.egress }
+    image: seo-auditor-bot/egress-guard
+    environment:
+      EGRESS_POSTGRES_HOST: postgres
+    cap_add: [NET_ADMIN]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=4m", "/run:rw,nosuid,nodev,noexec,size=1m"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/firewall-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 32m
+    networks: [private, internet]
+
+  auditor:
+    <<: *limits
+    build: { context: *auditor-source }
+    image: seo-auditor-bot/auditor
+    command: ["serve"]
+    network_mode: service:egress-guard
+    environment:
+      EGRESS_GUARD_REQUIRED: "true"
+      WEB_ADDR: ":8080"
+      WEB_ACCESS_TOKEN: ${AUDITOR_TOKEN:?run ./bot.sh first}
+      DATABASE_URL: postgres://auditor:${AUDITOR_DB_PASSWORD}@postgres:5432/auditor?sslmode=disable
+      TARGET_FINGERPRINT_KEY: ${AUDITOR_FINGERPRINT_KEY:?run ./bot.sh first}
+      TARGET_FINGERPRINT_KEY_ID: bot
+      CRAWL_SPEED: careful
+      GOMEMLIMIT: 700MiB
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    depends_on:
+      postgres: { condition: service_healthy }
+      egress-guard: { condition: service_healthy, restart: true }
+    read_only: true
+    volumes:
+      - reports:/app/reports
+    user: "10001:10001"
+    stop_grace_period: 65s
+    mem_limit: 1g
+
+  bot:
+    <<: *limits
+    build: .
+    image: seo-auditor-bot/bot
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?run ./bot.sh first}
+      OWNER_CODE: ${OWNER_CODE:?run ./bot.sh first}
+      DATABASE_URL: postgres://bot:${BOT_DB_PASSWORD}@postgres:5432/bot?sslmode=disable
+      AUDITOR_URL: http://egress-guard:8080
+      AUDITOR_TOKEN: ${AUDITOR_TOKEN}
+      CONTACT_URL: ${CONTACT_URL:-}
+      PROGRAM_URL: ${PROGRAM_URL:-}
+      OWNER_PAGES: ${OWNER_PAGES:-}
+      OWNER_SITES: ${OWNER_SITES:-}
+      GUEST_PAGES: ${GUEST_PAGES:-}
+      GUEST_CHECKS_PER_DAY: ${GUEST_CHECKS_PER_DAY:-}
+      GUEST_SITES: ${GUEST_SITES:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+    read_only: true
+    stop_grace_period: 45s
+    mem_limit: 192m
+    networks: [private, internet]
+
+networks:
+  # База доступна лише сусіднім контейнерам і не має виходу в інтернет.
+  private: { internal: true }
+  internet: {}
+
+volumes:
+  postgres:
+  reports:
