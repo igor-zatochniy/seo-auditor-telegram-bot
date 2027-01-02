@@ -155,13 +155,13 @@ func (a *App) pricesScreen(ctx context.Context) (telegram.Outgoing, error) {
 		lines = append(lines, offered.name+": "+value)
 	}
 	lines = append(lines, "", "Щоб змінити ціну, надішліть її повідомленням. Після коми допишіть термін:",
-		"<code>/price аудит від 27 000 грн, 7 робочих днів</code>",
-		"<code>/price правки 1 600 грн за годину</code>",
+		"<code>/price аудит від 12 000 грн, 7 робочих днів</code>",
+		"<code>/price правки 1 200 грн за годину</code>",
 		"", "Щоб прибрати ціну: <code>/price аудит -</code>. Тоді бот скаже, що ви назвете її самі.")
 	return telegram.Outgoing{Text: strings.Join(lines, "\n")}, nil
 }
 
-// setPrice змінює ціну з повідомлення «аудит від 27 000 грн, 7 робочих днів».
+// setPrice змінює ціну з повідомлення «аудит від 12 000 грн, 7 робочих днів».
 func (a *App) setPrice(ctx context.Context, text string) (telegram.Outgoing, error) {
 	word, rest, _ := strings.Cut(strings.Join(strings.Fields(text), " "), " ")
 	for _, offered := range services {
