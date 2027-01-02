@@ -9,8 +9,9 @@ import (
 
 // Послуги, про які просять заявки.
 const (
-	LeadAudit = "audit"
-	LeadFixes = "fixes"
+	LeadAudit   = "audit"
+	LeadFixes   = "fixes"
+	LeadSupport = "support"
 )
 
 // leadsPerDay не дає одному чату засипати власника заявками.

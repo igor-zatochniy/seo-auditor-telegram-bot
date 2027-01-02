@@ -96,6 +96,23 @@ const (
 	reasonEmpty     = "empty"
 )
 
+// reasonText — та сама причина кількома словами, для власника.
+func reasonText(reason string) string {
+	switch reason {
+	case reasonOffline:
+		return "сайт не відповідав"
+	case reasonThrottled:
+		return "захист від ботів"
+	case reasonExternal:
+		return "веде на інший сайт"
+	case reasonClosed:
+		return "закритий у robots.txt"
+	case reasonRejected:
+		return "адресу не прийнято"
+	}
+	return "жодна сторінка не відкрилася"
+}
+
 func failureText(audit *store.Audit) string {
 	site := bold(host(audit.Site.Host))
 	switch audit.Reason {
@@ -282,6 +299,8 @@ func clip(text string, limit int) string {
 	return short + "…"
 }
 
+const textSupport = "\n\nХочете, щоб хтось і лагодив знайдене? Розробник бере сайти на щомісячну підтримку."
+
 func watchText(name string) string {
 	return "Стежу за " + bold(host(name)) + ".\n\n" +
 		"Кожні 10 хвилин дивлюся, чи він відкривається, чи не з'явився noindex, чи не закрив його robots.txt і чи дійсний сертифікат. Щопонеділка перевіряю весь сайт.\n\n" +
@@ -354,6 +373,20 @@ func incidentText(incident store.Incident, now time.Time) string {
 	return "Сервер не приймає з'єднання " + since + ". Перевірив двічі."
 }
 
+// siteNames перелічує сайти через кому; довгий перелік скорочує.
+func siteNames(hosts []string) string {
+	const limit = 10
+	names := make([]string, 0, limit)
+	for _, name := range hosts[:min(len(hosts), limit)] {
+		names = append(names, html.EscapeString(host(name)))
+	}
+	text := strings.Join(names, ", ")
+	if rest := len(hosts) - len(names); rest > 0 {
+		text += " і ще " + plan.Number(rest)
+	}
+	return text
+}
+
 func statsText(stats store.Stats, open bool) string {
 	access := "Бот відкритий лише для вас і запрошених."
 	if open {
@@ -365,8 +398,16 @@ func statsText(stats store.Stats, open bool) string {
 		"Перевірок за добу: " + plan.Number(stats.Today) + ", за тиждень " + plan.Number(stats.Week) + ", невдалих " + plan.Number(stats.Failed),
 		"У черзі: " + plan.Number(stats.Queue),
 		"Заявок за тиждень: " + plan.Number(stats.NewLeads) + ", усього " + plan.Number(stats.Leads)}
-	if stats.AuditLeads > 0 {
-		lines[len(lines)-1] += ", із них на повний аудит " + plan.Number(stats.AuditLeads)
+	if stats.Leads > 0 {
+		var parts []string
+		for _, offered := range services {
+			for _, asked := range stats.Services {
+				if asked.Key == offered.key {
+					parts = append(parts, offered.word+" "+plan.Number(asked.Leads))
+				}
+			}
+		}
+		lines[len(lines)-1] += ": " + strings.Join(parts, ", ")
 	}
 	if stats.Seconds > 0 {
 		lines = append(lines, "Звичайна перевірка триває "+lasted(time.Duration(stats.Seconds)*time.Second))
@@ -375,11 +416,13 @@ func statsText(stats store.Stats, open bool) string {
 		lines = append(lines, "Повідомлень чекають відправлення: "+plan.Number(stats.Waiting))
 	}
 	if len(stats.Down) > 0 {
-		names := make([]string, len(stats.Down))
-		for i, name := range stats.Down {
-			names[i] = html.EscapeString(host(name))
+		lines = append(lines, "", "Зараз не відкриваються: "+siteNames(stats.Down))
+	}
+	if len(stats.Failures) > 0 {
+		lines = append(lines, "", "Чому не вдалися перевірки за тиждень:")
+		for _, failure := range stats.Failures {
+			lines = append(lines, reasonText(failure.Reason)+": "+plan.Number(failure.Count)+" ("+siteNames(failure.Sites)+")")
 		}
-		lines = append(lines, "", "Зараз не відкриваються: "+strings.Join(names, ", "))
 	}
 	if len(stats.Sources) > 0 {
 		lines = append(lines, "", "Звідки приходять (відкрили / стежать / заявки):")

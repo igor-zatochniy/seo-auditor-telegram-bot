@@ -400,8 +400,7 @@ func (a *App) check(ctx context.Context, visitor person, site pulse.Site) error 
 		}
 	}
 	if look.State == pulse.Down {
-		a.say(ctx, chat, unavailable(site.Host, look.Reason, look.Code))
-		return nil
+		return a.explain(ctx, visitor, site.Host, address, look)
 	}
 	if final, err := url.Parse(look.Final); err == nil && final.Host != "" {
 		if target := look.Host(); target != site.Host {
@@ -468,6 +467,35 @@ func (a *App) check(ctx context.Context, visitor person, site pulse.Site) error 
 	}
 	wake(a.audits)
 	return err
+}
+
+// explain каже, чому сайт не відкрився. Якщо адреса правильна, а зламався сам сайт, людина може
+// одразу попросити про допомогу.
+func (a *App) explain(ctx context.Context, visitor person, name, address string, look pulse.Result) error {
+	text := unavailable(name, look.Reason, look.Code)
+	owner, err := a.owner(ctx)
+	if err != nil {
+		return err
+	}
+	if owner == 0 || visitor.owner || look.Reason == pulse.ReasonNoDomain || look.Reason == pulse.ReasonPrivate {
+		a.say(ctx, visitor.chat.ID, text)
+		return nil
+	}
+	// Відомий сайт лишаємо як є: його адресу, можливо, вже уточнила вдала перевірка.
+	_, err = a.store.SiteByHost(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		_, err = a.store.Site(ctx, name, address)
+	}
+	if err != nil {
+		return err
+	}
+	help := a.repairButton(name)
+	if help.Text == "" {
+		a.say(ctx, visitor.chat.ID, text)
+		return nil
+	}
+	a.say(ctx, visitor.chat.ID, text+"\n\nЯкщо це ваш сайт, розробник може знайти причину й полагодити його.", []telegram.Button{help.Primary()})
+	return nil
 }
 
 func stopKeyboard(audit int64) telegram.Keyboard {
@@ -537,6 +565,13 @@ func (a *App) show(ctx context.Context, message *telegram.Message, next telegram
 // act виконує дію кнопки; текст, який вона повертає, з'являється вгорі чату.
 func (a *App) act(ctx context.Context, visitor person, callback *telegram.Callback, name string, args []string) (string, error) {
 	chat, message := visitor.chat.ID, callback.Message
+	// word — необов'язкова частина кнопки; старі кнопки її не мають.
+	word := func(at int) string {
+		if at >= len(args) {
+			return ""
+		}
+		return args[at]
+	}
 	number := func(at int) int64 {
 		if at >= len(args) {
 			return -1
@@ -582,14 +617,18 @@ func (a *App) act(ctx context.Context, visitor person, callback *telegram.Callba
 		if err != nil {
 			return "", err
 		}
-		wanted := request{service: fixHelp, site: shown.audit.Site, audit: shown.audit.ID}
-		return "", a.hire(ctx, wanted, callback, name == "lead", action("Надіслати заявку", "lead", id(shown.audit.ID)))
+		wanted := request{service: serviceOf(word(1)), site: shown.audit.Site, audit: shown.audit.ID}
+		return "", a.hire(ctx, wanted, callback, name == "lead", action("Надіслати заявку", "lead", id(shown.audit.ID), wanted.service.key))
 	case "order", "send":
-		wanted, err := a.order(ctx, chat, args[0])
+		asked := fullAudit
+		if key := word(1); key != "" {
+			asked = serviceOf(key)
+		}
+		wanted, err := a.order(ctx, chat, args[0], asked)
 		if err != nil {
 			return "", err
 		}
-		return "", a.hire(ctx, wanted, callback, name == "send", action("Надіслати заявку", "send", args[0]))
+		return "", a.hire(ctx, wanted, callback, name == "send", action("Надіслати заявку", append([]string{"send"}, args...)...))
 	case "close":
 		return "", a.bot.Delete(ctx, chat, message.ID)
 	case "site":
@@ -754,7 +793,20 @@ func (a *App) startWatching(ctx context.Context, visitor person, message *telegr
 	if err := a.store.Watch(ctx, chat, siteID, nextMonday(a.now(), siteID)); err != nil {
 		return "", err
 	}
-	a.say(ctx, chat, watchText(site.Host), []telegram.Button{action("Мої сайти", "sites")})
+	text, rows := watchText(site.Host), [][]telegram.Button{{action("Мої сайти", "sites")}}
+	// Старий результат могли вже видалити, але стежити за сайтом це не заважає.
+	if shown, err := a.open(ctx, chat, seen.Audit); err == nil {
+		offered, wanted, err := a.supportButton(ctx, shown)
+		if err != nil {
+			return "", err
+		}
+		if wanted {
+			text, rows = text+textSupport, append(rows, []telegram.Button{offered})
+		}
+	} else if !errors.Is(err, errOld) {
+		return "", err
+	}
+	a.say(ctx, chat, text, rows...)
 	return "", a.refresh(ctx, chat, message, siteID)
 }
 
@@ -825,6 +877,13 @@ func (a *App) report(ctx context.Context, chat, auditID int64) error {
 	var keyboard telegram.Keyboard
 	if shown.audit.Run != "" {
 		keyboard = telegram.Keyboard{{action("Усі адреси для розробника", "addresses", id(auditID))}}
+	}
+	offered, wanted, err := a.supportButton(ctx, shown)
+	if err != nil {
+		return err
+	}
+	if wanted {
+		keyboard = append(keyboard, []telegram.Button{offered})
 	}
 	return a.bot.SendFile(ctx, chat, fileName(shown.audit, date, ".pdf"), content, "Звіт у PDF: оцінка, карта сайту й план правок. Його можна переслати керівнику чи клієнту.", keyboard)
 }

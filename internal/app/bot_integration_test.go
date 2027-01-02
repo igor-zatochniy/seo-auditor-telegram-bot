@@ -414,7 +414,7 @@ func TestLargeSiteIsOfferedFullAudit(t *testing.T) {
 	b.telegram.press(fixes, fixes.button("Надіслати заявку"))
 	b.telegram.wait(t, owner, "Заявка: shop.example.com")
 	b.telegram.write(owner, "/stats")
-	b.telegram.wait(t, owner, "усього 2, із них на повний аудит 1")
+	b.telegram.wait(t, owner, "усього 2: аудит 1, правки 1")
 	b.telegram.wait(t, owner, "seo_chat: 1 / 0 / 2")
 
 	// Власникові власний аудит не пропонуємо.
@@ -718,7 +718,7 @@ func TestLeadReachesOwner(t *testing.T) {
 		t.Errorf("%d leads for one request", sent)
 	}
 	b.telegram.write(owner, "/stats")
-	b.telegram.wait(t, owner, "Заявок за тиждень: 1, усього 1")
+	b.telegram.wait(t, owner, "Заявок за тиждень: 1, усього 1: правки 1")
 	b.telegram.wait(t, owner, "seo_chat: 1 / 0 / 1")
 }
 
@@ -840,6 +840,113 @@ func TestProtectedSiteIsExplained(t *testing.T) {
 	failure = b.telegram.wait(t, guest, "захист від ботів")
 	if len(failure.Keyboard) != 2 || failure.Keyboard[0][0].Data != "order:shop.example.com" || !strings.Contains(failure.Text, "Або замовте повний аудит") {
 		t.Fatalf("guest sees %q %+v", failure.Text, failure.Keyboard)
+	}
+	b.telegram.write(owner, "/stats")
+	b.telegram.wait(t, owner, "Чому не вдалися перевірки за тиждень:\nзахист від ботів: 2 (shop.example.com)")
+	b.telegram.press(failure, failure.Keyboard[0][0].Data)
+	offer := b.telegram.wait(t, guest, "Повний аудит: shop.example.com")
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.wait(t, owner, "Перевірка не вдалася: захист від ботів.")
+}
+
+// Сайт, закритий від Google, — найочевидніший клієнт: йому потрібні й правка, і перевірка.
+func TestClosedSiteIsOfferedHelp(t *testing.T) {
+	closed := report(0, issue("robots_blocked", "high", "Відкрити сайт у robots.txt", 50))
+	closed.Overview.Score, closed.Overview.Sections = nil, nil
+	b := start(t, &fakeEngine{reports: []auditor.Report{closed}}, nil)
+	b.claim(t)
+	b.telegram.write(owner, "shop.example.com")
+	if own := b.telegram.wait(t, owner, "robots.txt на <b>shop.example.com</b> забороняє обхід"); len(own.Keyboard) != 0 {
+		t.Fatalf("owner is offered %+v", own.Keyboard)
+	}
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "shop.example.com")
+	failure := b.telegram.wait(t, guest, "Розробник може відкрити сайт для Google")
+	if len(failure.Keyboard) != 2 || failure.Keyboard[0][0].Text != "Повний аудит" || failure.Keyboard[0][0].Style != "primary" {
+		t.Fatalf("guest sees %+v", failure.Keyboard)
+	}
+	b.telegram.press(failure, failure.button(textHelpWanted))
+	offer := b.telegram.wait(t, guest, "Допомога з правками: shop.example.com")
+	if !strings.Contains(offer.Text, "ваше ім'я в Telegram і сайт.") {
+		t.Errorf("offer = %q", offer.Text)
+	}
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.wait(t, guest, "Заявку щодо <b>shop.example.com</b> надіслано")
+	lead := b.telegram.wait(t, owner, "<b>Заявка: shop.example.com</b>")
+	if !strings.Contains(lead.Text, "Перевірка не вдалася: закритий у robots.txt.") {
+		t.Errorf("lead = %q", lead.Text)
+	}
+}
+
+func TestBrokenSiteIsOfferedHelp(t *testing.T) {
+	b := start(t, &fakeEngine{}, func(b *bench) {
+		b.sites.set("https://typo.example.com/", pulse.Result{State: pulse.Down, Reason: pulse.ReasonNoDomain})
+		b.sites.set("https://dead.example.com/", pulse.Result{State: pulse.Down, Reason: pulse.ReasonHTTP, Code: 500})
+	})
+	b.claim(t)
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "typo.example.com")
+	if typo := b.telegram.wait(t, guest, "не знайдено"); len(typo.Keyboard) != 0 {
+		t.Errorf("a typo is offered %+v", typo.Keyboard)
+	}
+	b.telegram.write(guest, "dead.example.com")
+	dead := b.telegram.wait(t, guest, "відповідає помилкою 500")
+	b.telegram.press(dead, dead.button(textHelpWanted))
+	offer := b.telegram.wait(t, guest, "Допомога з правками: dead.example.com")
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.wait(t, owner, "<b>Заявка: dead.example.com</b>")
+	b.telegram.write(owner, "dead.example.com")
+	if own := b.telegram.wait(t, owner, "відповідає помилкою 500"); len(own.Keyboard) != 0 {
+		t.Errorf("owner is offered %+v", own.Keyboard)
+	}
+}
+
+func TestSupportIsOfferedWithPlan(t *testing.T) {
+	engine := &fakeEngine{reports: []auditor.Report{report(62, issue("broken_links", "high", "Прибрати биті посилання", 12))}}
+	b := start(t, engine, func(b *bench) { b.telegram.username = "olena" })
+	b.claim(t)
+	b.telegram.write(owner, "/price підтримка від 12 000 грн на місяць, 10 годин роботи")
+	b.telegram.wait(t, owner, "Щомісячна підтримка: від 12 000 грн на місяць, 10 годин роботи")
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "/help")
+	b.telegram.wait(t, guest, "• щомісячна підтримка: від 12 000 грн на місяць, 10 годин роботи")
+	b.telegram.write(guest, "shop.example.com")
+	result := b.telegram.wait(t, guest, "shop.example.com: 62 зі 100")
+	const button = "Підтримка, від 12 000 грн на місяць"
+	b.telegram.press(result, result.button("Звіт PDF"))
+	if file := b.telegram.wait(t, guest, "Звіт у PDF"); file.button(button) == "" {
+		t.Errorf("report keyboard = %+v", file.Keyboard)
+	}
+	b.telegram.press(result, result.button("Стежити за сайтом"))
+	watch := b.telegram.wait(t, guest, "бере сайти на щомісячну підтримку")
+	b.telegram.press(watch, watch.button(button))
+	offer := b.telegram.wait(t, guest, "<b>Щомісячна підтримка: shop.example.com</b>")
+	for _, part := range []string{"Ціна: <b>від 12 000 грн на місяць</b>\nОбсяг: <b>10 годин роботи</b>\n\nОстаточну ціну й обсяг він підтвердить", "звіт 1-го числа"} {
+		if !strings.Contains(offer.Text, part) {
+			t.Errorf("offer has no %q: %s", part, offer.Text)
+		}
+	}
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.wait(t, guest, "Заявку на підтримку <b>shop.example.com</b> надіслано")
+	lead := b.telegram.wait(t, owner, "<b>Заявка на підтримку: shop.example.com</b>")
+	if !strings.Contains(lead.Text, "Ціна в боті: від 12 000 грн на місяць, 10 годин роботи") {
+		t.Errorf("lead = %q", lead.Text)
+	}
+	b.telegram.write(owner, "/stats")
+	b.telegram.wait(t, owner, "усього 1: підтримка 1")
+
+	// Власникові його ж підтримку не пропонуємо.
+	b.telegram.press(lead, lead.button("Відкрити результат"))
+	own := b.telegram.wait(t, owner, "shop.example.com: 62 зі 100")
+	b.telegram.press(own, own.button("Звіт PDF"))
+	if file := b.telegram.wait(t, owner, "Звіт у PDF"); file.button(button) != "" {
+		t.Error("the owner is offered his own support")
 	}
 }
 

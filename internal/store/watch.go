@@ -262,10 +262,23 @@ type Stats struct {
 	Today, Week, Failed       int
 	Queue, Waiting            int
 	NewLeads, Leads           int
-	AuditLeads                int // заявки на повний аудит, за весь час
+	Services                  []Service // заявки за послугами, за весь час
 	Seconds                   int
 	Down                      []string
+	Failures                  []Failure
 	Sources                   []Source
+}
+
+type Service struct {
+	Key   string
+	Leads int
+}
+
+// Failure — чому не вдалися перевірки за тиждень і на яких сайтах.
+type Failure struct {
+	Reason string
+	Count  int
+	Sites  []string
 }
 
 type Source struct {
@@ -287,9 +300,8 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		(SELECT COUNT(*) FROM outbox),
 		(SELECT COUNT(*) FROM leads WHERE created_at>now()-INTERVAL '7 days'),
 		(SELECT COUNT(*) FROM leads),
-		(SELECT COUNT(*) FROM leads WHERE service='audit'),
 		(SELECT COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM spent+(finished_at-turn_at))),0)::INT FROM audits WHERE status='done' AND finished_at>now()-INTERVAL '7 days')`).
-		Scan(&stats.People, &stats.NewPeople, &stats.Active, &stats.Watched, &stats.Today, &stats.Week, &stats.Failed, &stats.Queue, &stats.Waiting, &stats.NewLeads, &stats.Leads, &stats.AuditLeads, &stats.Seconds); err != nil {
+		Scan(&stats.People, &stats.NewPeople, &stats.Active, &stats.Watched, &stats.Today, &stats.Week, &stats.Failed, &stats.Queue, &stats.Waiting, &stats.NewLeads, &stats.Leads, &stats.Seconds); err != nil {
 		return stats, err
 	}
 	rows, err := s.pool.Query(ctx, "SELECT s.host FROM incidents i JOIN sites s ON s.id=i.site_id WHERE i.kind='down' AND i.closed_at IS NULL ORDER BY i.opened_at LIMIT 10")
@@ -297,6 +309,19 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		return stats, err
 	}
 	if stats.Down, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return stats, err
+	}
+	if rows, err = s.pool.Query(ctx, "SELECT service,COUNT(*)::INT FROM leads GROUP BY service"); err != nil {
+		return stats, err
+	}
+	if stats.Services, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Service]); err != nil {
+		return stats, err
+	}
+	if rows, err = s.pool.Query(ctx, `SELECT a.reason,COUNT(*)::INT,array_agg(DISTINCT s.host) FROM audits a JOIN sites s ON s.id=a.site_id
+		WHERE a.status='failed' AND a.finished_at>now()-INTERVAL '7 days' GROUP BY a.reason ORDER BY 2 DESC,1`); err != nil {
+		return stats, err
+	}
+	if stats.Failures, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Failure]); err != nil {
 		return stats, err
 	}
 	if rows, err = s.pool.Query(ctx, `SELECT source,COUNT(*)::INT,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM chat_sites c WHERE c.chat_id=chats.id AND c.watched))::INT,

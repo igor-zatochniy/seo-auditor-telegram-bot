@@ -57,7 +57,7 @@ func (a *App) offer(ctx context.Context, wanted request, user telegram.User, sen
 	if wanted.audit != 0 {
 		shared = "ваше ім'я в Telegram, сайт, оцінку й перелік правок"
 	}
-	text := bold(wanted.service.name+": "+host(wanted.site.Host)) + "\n\n" + wanted.service.work + "\n\n" + cost.terms() +
+	text := bold(wanted.service.name+": "+host(wanted.site.Host)) + "\n\n" + wanted.service.work + "\n\n" + cost.terms(wanted.service.size) +
 		"\n\nНадішлю розробнику бота заявку: " + shared + ". Він відповість вам у Telegram."
 	keyboard := telegram.Keyboard{{send.Primary()}}
 	if user.Username == "" && a.cfg.ContactURL != "" {
@@ -101,11 +101,11 @@ func (a *App) sendLead(ctx context.Context, wanted request, chat int64, user tel
 	if err != nil {
 		return telegram.Outgoing{}, err
 	}
-	about := "Заявку щодо "
-	if wanted.service.key == fullAudit.key {
-		about = "Заявку на повний аудит "
+	about := wanted.service.about
+	if about == "" {
+		about = "щодо "
 	}
-	about += bold(host(wanted.site.Host))
+	about = "Заявку " + about + bold(host(wanted.site.Host))
 	added, err := a.store.AddLead(ctx, chat, wanted.site.ID, wanted.service.key, store.Message{Chat: owner, Kind: noteLead, Data: data})
 	text, more := about+" уже надіслано.", "Якщо хочете щось додати, напишіть йому самі."
 	switch {
@@ -167,11 +167,7 @@ func (a *App) leadScreen(ctx context.Context, lead leadNote) (telegram.Outgoing,
 		from += ", @" + html.EscapeString(lead.Username)
 		keyboard = append(telegram.Keyboard{{link("Написати", "https://t.me/"+lead.Username).Primary()}}, keyboard...)
 	}
-	title := "Заявка: "
-	if lead.Service == fullAudit.key {
-		title = "Заявка на повний аудит: "
-	}
-	lines := []string{bold(title + host(audit.Site.Host)), from}
+	lines := []string{bold(strings.TrimSpace("Заявка "+serviceOf(lead.Service).about) + ": " + host(audit.Site.Host)), from}
 	if lead.Price != "" {
 		lines = append(lines, "Ціна в боті: "+html.EscapeString(lead.Price))
 	}
@@ -179,7 +175,15 @@ func (a *App) leadScreen(ctx context.Context, lead leadNote) (telegram.Outgoing,
 	if audit.Result != nil {
 		lines = append(lines, foundText(audit.Result)...)
 	} else {
-		lines = append(lines, "Бот цей сайт для людини не перевірив.")
+		reason, err := a.store.LastFailure(ctx, audit.Site.ID)
+		if err != nil {
+			return telegram.Outgoing{}, err
+		}
+		if reason != "" {
+			lines = append(lines, "Перевірка не вдалася: "+reasonText(reason)+".")
+		} else {
+			lines = append(lines, "Бот цей сайт для людини не перевірив.")
+		}
 	}
 	for _, incident := range incidents {
 		lines = append(lines, "", "Зараз: "+html.EscapeString(lowerFirst(incidentTitle(incident)))+".")

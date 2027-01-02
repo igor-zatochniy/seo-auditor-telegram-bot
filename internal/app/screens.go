@@ -331,6 +331,11 @@ func (a *App) incidentScreen(ctx context.Context, incident store.Incident) (tele
 		Keyboard: telegram.Keyboard{{link("Відкрити сайт", site.URL), action("Мої сайти", "sites")}}}, nil
 }
 
+func upperFirst(text string) string {
+	runes := []rune(text)
+	return strings.ToUpper(string(runes[:1])) + string(runes[1:])
+}
+
 func lowerFirst(text string) string {
 	runes := []rune(text)
 	return strings.ToLower(string(runes[:1])) + string(runes[1:])

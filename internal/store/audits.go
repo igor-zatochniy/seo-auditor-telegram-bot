@@ -48,6 +48,14 @@ func (s *Store) SiteByHost(ctx context.Context, host string) (Site, error) {
 	return site, err
 }
 
+// LastFailure — чому не вдалася остання перевірка сайту. Порожньо, якщо вона вдалася або її не було.
+func (s *Store) LastFailure(ctx context.Context, site int64) (string, error) {
+	var reason string
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT CASE WHEN status='failed' THEN reason ELSE '' END FROM audits
+		WHERE site_id=$1 AND status IN ('done','failed') ORDER BY id DESC LIMIT 1),'')`, site).Scan(&reason)
+	return reason, err
+}
+
 type Audit struct {
 	ID       int64
 	Site     Site
