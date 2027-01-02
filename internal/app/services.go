@@ -237,7 +237,7 @@ func (a *App) pricesScreen(ctx context.Context) (telegram.Outgoing, error) {
 	lines = append(lines, "", "Щоб змінити ціну, надішліть її повідомленням. Після коми допишіть термін або обсяг:",
 		"<code>/price аудит від 12 000 грн, 7 робочих днів</code>",
 		"<code>/price правки 1 200 грн за годину</code>",
-		"<code>/price підтримка від 18 000 грн на місяць, один сайт</code>",
+		"<code>/price підтримка від 12 000 грн на місяць, один сайт</code>",
 		"", "Щоб прибрати ціну: <code>/price аудит -</code>. Тоді бот скаже, що ви назвете її самі.")
 	return telegram.Outgoing{Text: strings.Join(lines, "\n")}, nil
 }
