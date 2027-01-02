@@ -10,7 +10,7 @@ x-limits: &limits
     driver: json-file
     options: { max-size: 10m, max-file: "3" }
 
-x-auditor-source: &auditor-source https://github.com/igor-zatochniy/seo-auditor.git#${AUDITOR_VERSION:-f5141e635e290797db395832d7b4d0059137c79c}
+x-auditor-source: &auditor-source https://github.com/igor-zatochniy/seo-auditor.git#${AUDITOR_VERSION:-d40c5d2900dfc083dfa213ac9718ab56db5159d7}
 
 services:
   postgres:

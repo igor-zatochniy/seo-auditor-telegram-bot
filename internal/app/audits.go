@@ -279,12 +279,39 @@ func (a *App) complete(ctx context.Context, audit *store.Audit, cut bool) error 
 	result := plan.Build(overview, nil)
 	result.Partial, result.Cut = result.Partial || cut, cut
 	outcome := store.Outcome{Status: store.Done, Result: &result}
+	if report.Since != nil {
+		if err := a.recount(ctx, report.Since.ID); err != nil {
+			return err
+		}
+	}
 	if since := report.Since; since != nil && (since.Gone != nil || len(since.Fresh) > 0) {
 		changed := plan.Build(overview, since)
 		changed.Partial, changed.Cut = result.Partial, result.Cut
 		outcome.Changed, outcome.SinceRun = &changed, since.ID
 	}
 	return a.finish(ctx, audit, outcome)
+}
+
+// recount бере попередній результат заново. Після оновлення SEO Auditor він рахує його за новими
+// правилами, і різниця між правилами не виглядає для людини як зміна на сайті.
+func (a *App) recount(ctx context.Context, run string) error {
+	old, err := a.store.AuditOfRun(ctx, run)
+	if errors.Is(err, store.ErrNotFound) || err == nil && old.Result == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	report, err := a.engine.Report(ctx, run)
+	if errors.Is(err, auditor.ErrNotFound) || errors.Is(err, auditor.ErrNotReady) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	result := plan.Build(report.Overview, nil)
+	result.Partial, result.Cut = result.Partial || old.Result.Partial, old.Result.Cut
+	return a.store.SaveResult(ctx, old.ID, &result)
 }
 
 // opened — чи відкрилася хоч одна сторінка: інакше оцінка описувала б не сайт, а збій зв'язку.

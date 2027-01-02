@@ -597,6 +597,44 @@ func TestWeeklyAuditWritesOnlyWhenSomethingChanged(t *testing.T) {
 	}
 }
 
+// Після оновлення SEO Auditor рахує ту саму сторінку за новими правилами. На сайті нічого не
+// змінилося, тому бот мовчить, а попередня оцінка вже порахована так само, як нова.
+func TestNewRulesAreNotAChangeOnTheSite(t *testing.T) {
+	canonical := issue("canonical_wrong", "high", "Виправити canonical", 4)
+	engine := &fakeEngine{reports: []auditor.Report{report(84, issue("sitemap_errors", "high", "Почистити sitemap", 9))}}
+	b := start(t, engine, nil)
+	b.claim(t)
+	b.telegram.write(owner, "shop.example.com")
+	result := b.telegram.wait(t, owner, "84 зі 100")
+	b.telegram.press(result, result.button("Стежити за сайтом"))
+	b.telegram.wait(t, owner, "Стежу за")
+	before := b.telegram.count(owner)
+	engine.set(func() {
+		next := report(95, canonical)
+		next.Since = &auditor.Since{ID: "00000000-0000-4000-8000-000000000001"}
+		engine.reports = []auditor.Report{report(95, canonical), next}
+	})
+	if err := b.store.ScheduleAudit(t.Context(), 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if seen, err := b.store.Seen(t.Context(), owner, 1); err != nil {
+			t.Fatal(err)
+		} else if seen.Audit == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the second audit was not shown")
+		}
+	}
+	if b.telegram.count(owner) != before {
+		t.Fatal("the bot took new rules for a change on the site")
+	}
+	if old, err := b.store.Audit(t.Context(), 1); err != nil || *old.Result.Score != 95 || old.Result.Fixes[0].Key != "canonical_wrong" {
+		t.Fatalf("previous result = %+v, %v", old.Result, err)
+	}
+}
+
 func TestStopAndQueue(t *testing.T) {
 	engine := &fakeEngine{hold: true, reports: []auditor.Report{report(90)}}
 	b := start(t, engine, nil)

@@ -38,6 +38,7 @@ type Fix struct {
 	Points   float64          `json:"points"`
 	Once     string           `json:"once,omitempty"`
 	Fresh    int              `json:"fresh,omitempty"`
+	Kinds    map[string]int   `json:"kinds,omitempty"`
 	Rows     []auditor.Row    `json:"rows,omitempty"`
 	Route    *auditor.Route   `json:"route,omitempty"`
 	Snippet  *auditor.Snippet `json:"snippet,omitempty"`
@@ -46,6 +47,7 @@ type Fix struct {
 	targets []int64
 	share   float64
 	site    bool
+	hidden  bool
 }
 
 // Result — усе, що бот пам'ятає про аудит: оцінка, порядок правок і карта сторінок.
@@ -81,6 +83,23 @@ func total(fixes []Fix) float64 {
 
 func serious(fix Fix) bool { return fix.Priority == "critical" || fix.Priority == "high" }
 
+// keyPages — скільки серед сторінок правки ключових: головна, категорії, послуги.
+func keyPages(fix Fix) int {
+	pages := 0
+	for _, count := range fix.Kinds {
+		pages += count
+	}
+	return pages
+}
+
+// urgent — Google не покаже категорію, послугу або головну: з цього починають.
+func urgent(fix Fix) bool { return fix.hidden && keyPages(fix) > 0 }
+
+// hot — серйозна правка масова, дорога, на ключовій сторінці або ховає сторінки від Google.
+func hot(fix Fix) bool {
+	return fix.Count >= 10 || fix.Pages >= 10 || fix.Points >= 2 || keyPages(fix) > 0 || fix.hidden && fix.Pages >= 3
+}
+
 // merge зводить рівні однієї перевірки в одну правку: виконавцеві байдуже, що звіт рахує їх окремо.
 func merge(issues []auditor.Issue) []Fix {
 	at := map[string]int{}
@@ -91,8 +110,8 @@ func merge(issues []auditor.Issue) []Fix {
 			id += "-review"
 		}
 		next := Fix{ID: id, Key: issue.Key, Priority: issue.Priority, Title: issue.Title, Act: issue.Act, Why: issue.Why, Fix: issue.Fix, Now: issue.Now, Want: issue.Want,
-			Count: issue.Count, Pages: issue.Pages, Points: issue.Points, Once: issue.Once, Rows: issue.Rows, Route: issue.Route, Snippet: issue.Snippet,
-			ids: []string{issue.ID}, targets: issue.Targets, share: issue.Share, site: issue.Site}
+			Count: issue.Count, Pages: issue.Pages, Points: issue.Points, Once: issue.Once, Rows: issue.Rows, Route: issue.Route, Snippet: issue.Snippet, Kinds: issue.Kinds,
+			ids: []string{issue.ID}, targets: issue.Targets, share: issue.Share, site: issue.Site, hidden: issue.Hidden}
 		if issue.Review {
 			next.Group = Review
 		}
@@ -118,7 +137,16 @@ func merge(issues []auditor.Issue) []Fix {
 		}
 		joined.Rows = append(slices.Clone(first.Rows), second.Rows...)
 		joined.Rows = joined.Rows[:min(len(joined.Rows), 50)]
-		joined.Once, joined.site = cmp.Or(first.Once, second.Once), first.site || second.site
+		joined.Once, joined.site, joined.hidden = cmp.Or(first.Once, second.Once), first.site || second.site, first.hidden || second.hidden
+		joined.Kinds = nil
+		for _, kinds := range []map[string]int{first.Kinds, second.Kinds} {
+			for kind, count := range kinds {
+				if joined.Kinds == nil {
+					joined.Kinds = map[string]int{}
+				}
+				joined.Kinds[kind] += count
+			}
+		}
 		fixes[i] = joined
 	}
 	slices.SortStableFunc(fixes, func(a, b Fix) int { return cmp.Compare(b.Points, a.Points) })
@@ -207,7 +235,7 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 			groups[Fresh] = append(groups[Fresh], item)
 		case !serious(item):
 			soft = append(soft, item)
-		case item.Count >= 10 || item.Pages >= 10 || item.Points >= 2:
+		case hot(item):
 			groups[Hot] = append(groups[Hot], item)
 		default:
 			groups[Spot] = append(groups[Spot], item)
@@ -216,6 +244,15 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 	if len(owners) > 0 {
 		groups[Fresh] = append([]Fix{goneFix(since.Gone, owners)}, groups[Fresh]...)
 	}
+	slices.SortStableFunc(groups[Hot], func(a, b Fix) int {
+		first := func(fix Fix) int {
+			if urgent(fix) {
+				return 0
+			}
+			return 1
+		}
+		return cmp.Compare(first(a), first(b))
+	})
 	// Покращення разом дають 90% решти балів, далі починаються дрібниці.
 	gained, all := 0.0, total(soft)
 	for _, item := range soft {
@@ -276,9 +313,35 @@ func (f *Fix) Where() string {
 	case f.Once == "setting":
 		return "одна правка"
 	case f.Pages > 0:
-		return Pages(f.Pages)
+		return Pages(f.Pages) + f.kindWords()
 	}
 	return Count(f.Count, "адреса", "адреси", "адрес")
+}
+
+// kindWords: «1 сторінка, категорія» пояснює, чому правка стоїть вище за масові дрібниці.
+func (f *Fix) kindWords() string {
+	one := f.Pages == 1
+	var words []string
+	for _, kind := range []struct{ key, one, few, many string }{{"home", "головна", "головні", "головних"}, {"category", "категорія", "категорії", "категорій"}, {"service", "послуга", "послуги", "послуг"}} {
+		switch count := f.Kinds[kind.key]; {
+		case count == 0:
+		case one || count == 1 && kind.key == "home":
+			words = append(words, kind.one)
+		default:
+			words = append(words, Count(count, kind.one, kind.few, kind.many))
+		}
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	text := words[0]
+	if last := len(words) - 1; last > 0 {
+		text = strings.Join(words[:last], ", ") + " і " + words[last]
+	}
+	if one {
+		return ", " + text
+	}
+	return ", з них " + text
 }
 
 var (
@@ -303,6 +366,14 @@ func (f *Fix) Found() string {
 	}
 	if len(f.Rows) == 0 {
 		return ""
+	}
+	if f.Key == "ai_search_blocked" {
+		var bots []string
+		for _, row := range f.Rows {
+			name, _, _ := strings.Cut(row.Found, ":")
+			bots = append(bots, name)
+		}
+		return "Закрито для " + strings.Join(bots, ", ")
 	}
 	row := f.Rows[0]
 	first, rest, _ := strings.Cut(row.Found, "\n")

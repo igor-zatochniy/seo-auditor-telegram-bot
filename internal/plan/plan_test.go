@@ -1,6 +1,9 @@
 package plan
 
 import (
+	"encoding/json"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,6 +56,46 @@ func TestBuildOrdersFixes(t *testing.T) {
 	}
 	if want := (Legend{High: 2, Medium: 1, Good: 1}); result.Legend != want {
 		t.Errorf("legend = %+v", result.Legend)
+	}
+}
+
+// Приклади спільні з SEO Auditor: testdata/plan-order.json — копія його web/tests/plan-order.json,
+// за якою там звірено екран і файли звіту. Порядок правок у боті має бути той самий.
+func TestOrderIsTheSameAsInSEOAuditor(t *testing.T) {
+	raw, err := os.ReadFile("testdata/plan-order.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples []struct {
+		Name     string            `json:"name"`
+		Issues   []auditor.Issue   `json:"issues"`
+		Ignored  []string          `json:"ignored"`
+		Order    []string          `json:"order"`
+		Starters int               `json:"starters"`
+		Reviews  []string          `json:"reviews"`
+		Where    map[string]string `json:"where"`
+	}
+	if err = json.Unmarshal(raw, &samples); err != nil || len(samples) < 5 {
+		t.Fatalf("samples: %d, %v", len(samples), err)
+	}
+	ids := func(fixes []Fix) (list []string) {
+		for _, fix := range fixes {
+			list = append(list, fix.ID)
+		}
+		return list
+	}
+	for _, sample := range samples {
+		// Відкласти правку можна лише у програмі.
+		sample.Issues = slices.DeleteFunc(sample.Issues, func(issue auditor.Issue) bool { return slices.Contains(sample.Ignored, issue.ID) })
+		result := Build(overview(70, sample.Issues...), nil)
+		if !slices.Equal(ids(result.Fixes), sample.Order) || result.Starters != sample.Starters || !slices.Equal(ids(result.Reviews), sample.Reviews) {
+			t.Errorf("%s: %v, %d starters, reviews %v", sample.Name, ids(result.Fixes), result.Starters, ids(result.Reviews))
+		}
+		for i := range result.Fixes {
+			if want := sample.Where[result.Fixes[i].ID]; want != "" && result.Fixes[i].Where() != want {
+				t.Errorf("%s: %s is at %q, want %q", sample.Name, result.Fixes[i].ID, result.Fixes[i].Where(), want)
+			}
+		}
 	}
 }
 

@@ -94,6 +94,20 @@ func (s *Store) Audit(ctx context.Context, id int64) (*Audit, error) {
 	return scanAudit(s.pool.QueryRow(ctx, "SELECT "+auditColumns+" FROM audits a JOIN sites s ON s.id=a.site_id WHERE a.id=$1", id))
 }
 
+// AuditOfRun — завершена перевірка за її номером у SEO Auditor.
+func (s *Store) AuditOfRun(ctx context.Context, run string) (*Audit, error) {
+	return scanAudit(s.pool.QueryRow(ctx, "SELECT "+auditColumns+" FROM audits a JOIN sites s ON s.id=a.site_id WHERE a.run_id=$1 AND a.status='done'", run))
+}
+
+// SaveResult замінює результат завершеної перевірки.
+func (s *Store) SaveResult(ctx context.Context, id int64, result *plan.Result) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	return s.exec(ctx, "UPDATE audits SET result=$2 WHERE id=$1", id, raw)
+}
+
 // RecentAudit — готовий результат цього сайту, не старший за age і не менший за pages.
 func (s *Store) RecentAudit(ctx context.Context, site int64, pages int, age time.Duration) (*Audit, error) {
 	return scanAudit(s.pool.QueryRow(ctx, "SELECT "+auditColumns+` FROM audits a JOIN sites s ON s.id=a.site_id

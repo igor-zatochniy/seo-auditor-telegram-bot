@@ -121,9 +121,14 @@ type Issue struct {
 	Targets  []int64  `json:"targets,omitempty"`
 	Route    *Route   `json:"route,omitempty"`
 	Snippet  *Snippet `json:"snippet,omitempty"`
+
+	// Hidden — через цю проблему Google не покаже сторінку взагалі.
+	Hidden bool `json:"hidden,omitempty"`
+	// Kinds — скільки серед сторінок ключових: головна, категорії, послуги.
+	Kinds map[string]int `json:"kinds,omitempty"`
 }
 
-// Page приходить стисненою: [номер, адреса, код, основна].
+// Page приходить стисненою: [номер, адреса, код, основна, вид сторінки]. Вид боту не потрібен.
 type Page struct {
 	ID   int64
 	Path string
