@@ -41,6 +41,13 @@ func (s *Store) SiteByID(ctx context.Context, id int64) (Site, error) {
 	return site, err
 }
 
+// SiteByHost знаходить сайт, який хтось уже надсилав боту.
+func (s *Store) SiteByHost(ctx context.Context, host string) (Site, error) {
+	site := Site{Host: host}
+	err := s.pool.QueryRow(ctx, "SELECT id,url FROM sites WHERE host=$1", host).Scan(&site.ID, &site.URL)
+	return site, err
+}
+
 type Audit struct {
 	ID       int64
 	Site     Site
@@ -332,7 +339,8 @@ func (s *Store) Tidy(ctx context.Context) error {
 		"DELETE FROM chat_sites WHERE NOT watched AND created_at<now()-INTERVAL '90 days' AND NOT EXISTS(SELECT 1 FROM audits a WHERE a.id=audit_id AND a.finished_at>now()-INTERVAL '90 days')",
 		`DELETE FROM audits a WHERE finished_at<now()-INTERVAL '90 days' AND (engine_clean OR run_id IS NULL)
 			AND NOT EXISTS(SELECT 1 FROM chat_sites c WHERE c.audit_id=a.id OR c.prev_audit_id=a.id)`,
-		"DELETE FROM sites s WHERE created_at<now()-INTERVAL '90 days' AND NOT EXISTS(SELECT 1 FROM chat_sites c WHERE c.site_id=s.id) AND NOT EXISTS(SELECT 1 FROM audits a WHERE a.site_id=s.id)",
+		`DELETE FROM sites s WHERE created_at<now()-INTERVAL '90 days' AND NOT EXISTS(SELECT 1 FROM chat_sites c WHERE c.site_id=s.id) AND NOT EXISTS(SELECT 1 FROM audits a WHERE a.site_id=s.id)
+			AND NOT EXISTS(SELECT 1 FROM leads l WHERE l.site_id=s.id)`,
 	} {
 		if err := s.exec(ctx, query); err != nil {
 			return err

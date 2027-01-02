@@ -262,6 +262,7 @@ type Stats struct {
 	Today, Week, Failed       int
 	Queue, Waiting            int
 	NewLeads, Leads           int
+	AuditLeads                int // заявки на повний аудит, за весь час
 	Seconds                   int
 	Down                      []string
 	Sources                   []Source
@@ -286,8 +287,9 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		(SELECT COUNT(*) FROM outbox),
 		(SELECT COUNT(*) FROM leads WHERE created_at>now()-INTERVAL '7 days'),
 		(SELECT COUNT(*) FROM leads),
+		(SELECT COUNT(*) FROM leads WHERE service='audit'),
 		(SELECT COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM spent+(finished_at-turn_at))),0)::INT FROM audits WHERE status='done' AND finished_at>now()-INTERVAL '7 days')`).
-		Scan(&stats.People, &stats.NewPeople, &stats.Active, &stats.Watched, &stats.Today, &stats.Week, &stats.Failed, &stats.Queue, &stats.Waiting, &stats.NewLeads, &stats.Leads, &stats.Seconds); err != nil {
+		Scan(&stats.People, &stats.NewPeople, &stats.Active, &stats.Watched, &stats.Today, &stats.Week, &stats.Failed, &stats.Queue, &stats.Waiting, &stats.NewLeads, &stats.Leads, &stats.AuditLeads, &stats.Seconds); err != nil {
 		return stats, err
 	}
 	rows, err := s.pool.Query(ctx, "SELECT s.host FROM incidents i JOIN sites s ON s.id=i.site_id WHERE i.kind='down' AND i.closed_at IS NULL ORDER BY i.opened_at LIMIT 10")
@@ -299,7 +301,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	}
 	if rows, err = s.pool.Query(ctx, `SELECT source,COUNT(*)::INT,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM chat_sites c WHERE c.chat_id=chats.id AND c.watched))::INT,
 		COALESCE(SUM((SELECT COUNT(*) FROM leads l WHERE l.chat_id=chats.id)),0)::INT
-		FROM chats WHERE source<>'' GROUP BY source ORDER BY 2 DESC LIMIT 10`); err != nil {
+		FROM chats WHERE source<>'' GROUP BY source ORDER BY 4 DESC,2 DESC,1 LIMIT 20`); err != nil {
 		return stats, err
 	}
 	stats.Sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Source])

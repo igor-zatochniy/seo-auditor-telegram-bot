@@ -197,7 +197,7 @@ func (a *App) read(ctx context.Context, message *telegram.Message) error {
 		return nil
 	}
 	chat, source := message.Chat.ID, ""
-	if name == "start" && !strings.HasPrefix(rest, "owner-") && !strings.HasPrefix(rest, "in-") {
+	if name == "start" && !access(rest) {
 		source = label(rest)
 	}
 	var user int64
@@ -232,11 +232,11 @@ func (a *App) read(ctx context.Context, message *telegram.Message) error {
 		}
 	}
 	if !allowed {
-		rows := [][]telegram.Button{{a.programButton()}}
-		if a.cfg.ContactURL != "" {
-			rows = append(rows, []telegram.Button{link("Написати розробнику", a.cfg.ContactURL)})
+		if a.cfg.ContactURL == "" {
+			a.say(ctx, chat, textClosed, []telegram.Button{a.programButton()})
+			return nil
 		}
-		a.say(ctx, chat, textClosed, rows...)
+		a.say(ctx, chat, textClosedAsk, []telegram.Button{link("Написати розробнику", a.cfg.ContactURL).Primary()}, []telegram.Button{a.programButton()})
 		return nil
 	}
 	switch name {
@@ -275,12 +275,40 @@ func (a *App) read(ctx context.Context, message *telegram.Message) error {
 		}
 		_, err = a.send(ctx, chat, screen)
 		return err
+	case "price":
+		if !visitor.owner {
+			break
+		}
+		screen, err := a.setPrice(ctx, rest)
+		if err != nil {
+			return err
+		}
+		_, err = a.send(ctx, chat, screen)
+		return err
+	case "link":
+		if !visitor.owner {
+			break
+		}
+		a.say(ctx, chat, a.linksText(rest))
+		return nil
 	}
-	rows := [][]telegram.Button{{a.programButton()}}
+	return a.help(ctx, visitor)
+}
+
+// help — що вміє бот, а для людей ще й послуги розробника.
+func (a *App) help(ctx context.Context, visitor person) error {
+	text, row := textHelp, []telegram.Button{a.programButton()}
+	if !visitor.owner {
+		offered, err := a.servicesText(ctx)
+		if err != nil {
+			return err
+		}
+		text += "\n\n" + offered
+	}
 	if a.cfg.ContactURL != "" {
-		rows[0] = append(rows[0], link("Розробник", a.cfg.ContactURL))
+		row = []telegram.Button{link("Розробник", a.cfg.ContactURL), a.programButton()}
 	}
-	a.say(ctx, chat, textHelp, rows...)
+	a.say(ctx, visitor.chat.ID, text, row)
 	return nil
 }
 
@@ -292,6 +320,11 @@ func label(raw string) string {
 		return ""
 	}
 	return raw
+}
+
+// access — посилання, яке відкриває доступ до бота, а не мітка.
+func access(text string) bool {
+	return strings.HasPrefix(text, "owner-") || strings.HasPrefix(text, "in-")
 }
 
 // claim робить власником того, хто першим відкрив посилання з кодом, надрукованим на сервері.
@@ -330,7 +363,16 @@ func (a *App) statsScreen(ctx context.Context) (telegram.Outgoing, error) {
 	if open == "yes" {
 		access = action("Закрити бот", "open", "no")
 	}
-	return telegram.Outgoing{Text: statsText(stats, open == "yes"), Keyboard: telegram.Keyboard{{access}, {action("Запросити людину", "invite"), action("Оновити", "stats")}}}, nil
+	cost, err := a.price(ctx, fullAudit)
+	if err != nil {
+		return telegram.Outgoing{}, err
+	}
+	text := statsText(stats, open == "yes")
+	if cost.sum == "" {
+		text += "\n\nЦіну повного аудиту не вказано, тому люди її не бачать. Вказати: /price"
+	}
+	return telegram.Outgoing{Text: text, Keyboard: telegram.Keyboard{{access}, {action("Запросити людину", "invite"), action("Оновити", "stats")},
+		{action("Ціни", "prices"), action("Посилання з міткою", "links")}}}, nil
 }
 
 // ask починає перевірку сайту, названого в тексті.
@@ -389,7 +431,11 @@ func (a *App) check(ctx context.Context, visitor person, site pulse.Site) error 
 			return err
 		}
 		if asked >= visitor.limits.Checks {
-			a.say(ctx, chat, limitText(visitor.limits.Checks), []telegram.Button{a.programButton()})
+			next, err := a.beyond(ctx, saved.Host, visitor.owner)
+			if err != nil {
+				return err
+			}
+			a.say(ctx, chat, limitText(visitor.limits.Checks), next...)
 			return nil
 		}
 	}
@@ -536,15 +582,14 @@ func (a *App) act(ctx context.Context, visitor person, callback *telegram.Callba
 		if err != nil {
 			return "", err
 		}
-		if name == "help" {
-			_, err = a.send(ctx, chat, a.offerHelp(shown, callback.From))
-			return "", err
-		}
-		screen, err := a.sendLead(ctx, shown, chat, callback.From)
+		wanted := request{service: fixHelp, site: shown.audit.Site, audit: shown.audit.ID}
+		return "", a.hire(ctx, wanted, callback, name == "lead", action("Надіслати заявку", "lead", id(shown.audit.ID)))
+	case "order", "send":
+		wanted, err := a.order(ctx, chat, args[0])
 		if err != nil {
 			return "", err
 		}
-		return "", a.show(ctx, message, screen)
+		return "", a.hire(ctx, wanted, callback, name == "send", action("Надіслати заявку", "send", args[0]))
 	case "close":
 		return "", a.bot.Delete(ctx, chat, message.ID)
 	case "site":
@@ -630,6 +675,16 @@ func (a *App) act(ctx context.Context, visitor person, callback *telegram.Callba
 		}
 		a.say(ctx, chat, "Посилання відкриває доступ до бота. Надішліть його тому, кого запрошуєте:\n\nhttps://t.me/"+a.name+"?start=in-"+code)
 		return "", nil
+	case "prices":
+		screen, err := a.pricesScreen(ctx)
+		if err != nil {
+			return "", err
+		}
+		_, err = a.send(ctx, chat, screen)
+		return "", err
+	case "links":
+		a.say(ctx, chat, textLinks)
+		return "", nil
 	case "stats":
 	default:
 		return "", nil
@@ -639,6 +694,23 @@ func (a *App) act(ctx context.Context, visitor person, callback *telegram.Callba
 		return "", err
 	}
 	return "", a.show(ctx, message, screen)
+}
+
+// hire описує послугу окремим повідомленням, а після згоди надсилає заявку й каже про це в ньому ж.
+func (a *App) hire(ctx context.Context, wanted request, callback *telegram.Callback, agreed bool, send telegram.Button) error {
+	chat := callback.Message.Chat.ID
+	if !agreed {
+		screen, err := a.offer(ctx, wanted, callback.From, send)
+		if err == nil {
+			_, err = a.send(ctx, chat, screen)
+		}
+		return err
+	}
+	screen, err := a.sendLead(ctx, wanted, chat, callback.From)
+	if err != nil {
+		return err
+	}
+	return a.show(ctx, callback.Message, screen)
 }
 
 func (a *App) inviteCode(ctx context.Context) (string, error) {

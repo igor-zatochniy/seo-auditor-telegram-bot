@@ -52,6 +52,8 @@ type view struct {
 	seen     store.Seen
 	// owner — дивиться власник бота: йому не пропонуємо його ж допомогу.
 	owner bool
+	// order — повний аудит, якщо перевірено не весь сайт; без тексту, якщо пропонувати його нікому.
+	order telegram.Button
 }
 
 var errOld = errors.New("the audit result is gone")
@@ -87,6 +89,11 @@ func (a *App) open(ctx context.Context, chat, auditID int64) (*view, error) {
 		seen.Audit = audit.ID
 	}
 	shown := &view{audit: audit, result: audit.Result, seen: seen, owner: owner == chat}
+	if !shown.owner && (audit.Result.Limited() || audit.Result.Cut) {
+		if shown.order, err = a.orderButton(ctx, audit.Site.Host); err != nil {
+			return nil, err
+		}
+	}
 	before := seen.Previous
 	if seen.Audit != audit.ID {
 		before = seen.Audit
@@ -133,8 +140,15 @@ func (a *App) scoreScreen(v *view) (telegram.Outgoing, error) {
 	}
 	var keyboard telegram.Keyboard
 	audit := id(v.audit.ID)
+	if v.order.Text != "" {
+		keyboard = append(keyboard, []telegram.Button{v.order})
+	}
 	if result.Starters > 0 {
-		keyboard = append(keyboard, []telegram.Button{action("Що виправити першим", "fix", audit, "0").Primary()})
+		fixes := action("Що виправити першим", "fix", audit, "0")
+		if v.order.Text == "" {
+			fixes = fixes.Primary()
+		}
+		keyboard = append(keyboard, []telegram.Button{fixes})
 	}
 	if v.audit.ID == 0 {
 		return telegram.Outgoing{Text: "Це приклад на вигаданому магазині. Надішліть адресу свого сайту, і покажу те саме для нього.", Photo: picture, Keyboard: keyboard}, nil
@@ -160,7 +174,7 @@ func (a *App) scoreScreen(v *view) (telegram.Outgoing, error) {
 	if result.Limited() || result.Cut {
 		keyboard = append(keyboard, []telegram.Button{a.programButton()})
 	}
-	return telegram.Outgoing{Text: a.resultText(v.audit, result, v.previous), Photo: picture, Keyboard: keyboard}, nil
+	return telegram.Outgoing{Text: a.resultText(v), Photo: picture, Keyboard: keyboard}, nil
 }
 
 func (a *App) fixScreen(v *view, at int) (telegram.Outgoing, error) {

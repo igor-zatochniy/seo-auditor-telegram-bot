@@ -130,11 +130,12 @@ type Chat struct {
 	New bool
 }
 
-// Visit запам'ятовує чат. Мітку посилання зберігає лише для першого /start.
+// Visit запам'ятовує чат і першу мітку посилання, з якою він прийшов. Хто спершу знайшов бота
+// сам, а потім відкрив посилання з міткою, теж рахується за нею.
 func (s *Store) Visit(ctx context.Context, id int64, source string) (Chat, error) {
 	chat := Chat{ID: id}
 	err := s.pool.QueryRow(ctx, `INSERT INTO chats(id,source) VALUES($1,$2)
-		ON CONFLICT(id) DO UPDATE SET seen_at=now(),gone_at=NULL RETURNING allowed,quiet_nights,xmax=0`, id, source).
+		ON CONFLICT(id) DO UPDATE SET seen_at=now(),gone_at=NULL,source=CASE WHEN chats.source='' THEN EXCLUDED.source ELSE chats.source END RETURNING allowed,quiet_nights,xmax=0`, id, source).
 		Scan(&chat.Allowed, &chat.QuietNights, &chat.New)
 	return chat, err
 }

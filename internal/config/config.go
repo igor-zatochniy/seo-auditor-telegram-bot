@@ -27,7 +27,7 @@ type Config struct {
 	OwnerCode string
 	Owner     Limits
 	Guest     Limits
-	// ContactURL — куди веде кнопка «Допомогти з правками»; порожня прибирає кнопку.
+	// ContactURL — куди веде кнопка «Написати розробнику»; порожня прибирає кнопку.
 	ContactURL string
 	ProgramURL string
 	HealthAddr string

@@ -41,6 +41,7 @@ const (
 	textNoAddress   = "Не бачу тут адреси сайту. Надішліть її так: <code>example.com</code>"
 	textUsage       = "Надішліть адресу разом із командою: <code>/check example.com</code>"
 	textClosed      = "Бот поки що працює лише для запрошених. Перевірити сайт можна програмою для Windows: вона безкоштовна й робить те саме."
+	textClosedAsk   = "Бот поки що працює лише для запрошених. Напишіть розробнику, щоб отримати доступ або замовити аудит сайту.\n\nПеревірити сайт самому можна програмою для Windows: вона безкоштовна й робить те саме."
 	textNoSites     = "Тут будуть сайти, за якими я стежу. Надішліть адресу, а після перевірки натисніть «Стежити за сайтом»."
 	textQueueFull   = "Зараз у черзі забагато сайтів. Спробуйте за годину."
 	textOld         = "Цей результат уже видалено. Надішліть адресу сайту ще раз."
@@ -58,7 +59,7 @@ const (
 
 // limitText пояснює, чому перевірку не зроблено, і коли можна буде.
 func limitText(checks int) string {
-	return "На добу можна зробити " + plan.Count(checks, "перевірку", "перевірки", "перевірок") + ", і їх уже використано. Завтра можна буде ще.\n\nПрограма для Windows перевіряє без обмежень."
+	return "На добу можна зробити " + plan.Count(checks, "перевірку", "перевірки", "перевірок") + ", і їх уже використано. Завтра можна буде ще.\n\nНе хочете чекати? Розробник може зробити повний аудит, а програма для Windows перевіряє без обмежень."
 }
 
 func sitesLimitText(sites int) string {
@@ -166,8 +167,8 @@ func queueText(name string, ahead int, turn time.Duration) string {
 }
 
 // resultText — підпис під оцінкою: висновок, перші правки й застереження.
-func (a *App) resultText(audit *store.Audit, result *plan.Result, previous *plan.Result) string {
-	name := host(audit.Site.Host)
+func (a *App) resultText(v *view) string {
+	name, result, previous := host(v.audit.Site.Host), v.result, v.previous
 	var text strings.Builder
 	if result.Score == nil {
 		text.WriteString(bold(name+": оцінити нічого") + "\nЖодна сторінка не відкрита для Google.")
@@ -184,7 +185,7 @@ func (a *App) resultText(audit *store.Audit, result *plan.Result, previous *plan
 	if top := topFixes(result); top != "" {
 		text.WriteString("\n\n" + top)
 	}
-	if note := caveat(result); note != "" {
+	if note := caveat(result, v.owner); note != "" {
 		text.WriteString("\n\n" + note)
 	}
 	return text.String()
@@ -222,11 +223,15 @@ func promise(result *plan.Result, now int) string {
 	}
 }
 
-// caveat каже, яку частину сайту перевірено, якщо не весь.
-func caveat(result *plan.Result) string {
+// caveat каже, яку частину сайту перевірено, якщо не весь, і хто перевірить решту.
+func caveat(result *plan.Result, owner bool) string {
 	note := coverage(result)
-	if result.Cut || result.Limited() {
+	switch {
+	case !result.Cut && !result.Limited():
+	case owner:
 		note += " Увесь сайт перевіряє програма для Windows."
+	default:
+		note += " Решту перевірить розробник у повному аудиті або ви самі у програмі для Windows."
 	}
 	return note
 }
@@ -360,6 +365,9 @@ func statsText(stats store.Stats, open bool) string {
 		"Перевірок за добу: " + plan.Number(stats.Today) + ", за тиждень " + plan.Number(stats.Week) + ", невдалих " + plan.Number(stats.Failed),
 		"У черзі: " + plan.Number(stats.Queue),
 		"Заявок за тиждень: " + plan.Number(stats.NewLeads) + ", усього " + plan.Number(stats.Leads)}
+	if stats.AuditLeads > 0 {
+		lines[len(lines)-1] += ", із них на повний аудит " + plan.Number(stats.AuditLeads)
+	}
 	if stats.Seconds > 0 {
 		lines = append(lines, "Звичайна перевірка триває "+lasted(time.Duration(stats.Seconds)*time.Second))
 	}

@@ -16,7 +16,7 @@ const (
 	noteResult   = "result"   // перевірку, яку просили, зроблено
 	noteChange   = "change"   // планова перевірка: пишемо, лише якщо щось змінилося
 	noteIncident = "incident" // сторож помітив подію
-	noteLead     = "lead"     // власникові: людина просить допомогти з правками
+	noteLead     = "lead"     // власникові: людина просить про повний аудит або правки
 )
 
 type auditNote struct {
@@ -84,7 +84,16 @@ func (a *App) sendNote(ctx context.Context, note store.Note) error {
 		} else {
 			failure := telegram.Outgoing{Text: failureText(audit)}
 			if audit.Reason == reasonThrottled {
-				failure.Keyboard = telegram.Keyboard{{a.programButton()}}
+				owner, err := a.owner(ctx)
+				if err != nil {
+					return err
+				}
+				if failure.Keyboard, err = a.beyond(ctx, audit.Site.Host, owner == note.Chat); err != nil {
+					return err
+				}
+				if owner != note.Chat {
+					failure.Text += "\n\nАбо замовте повний аудит: сайт перевірить розробник."
+				}
 			}
 			_, err = a.send(ctx, note.Chat, failure)
 		}

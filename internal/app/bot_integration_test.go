@@ -19,6 +19,7 @@ import (
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/auditor"
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/pulse"
 	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/store"
+	"github.com/igor-zatochniy/seo-auditor-telegram-bot/internal/telegram"
 )
 
 const (
@@ -276,7 +277,10 @@ func TestClosedBotAndInvitation(t *testing.T) {
 	b := start(t, engine, nil)
 	b.claim(t)
 	b.telegram.write(guest, "/start")
-	b.telegram.wait(t, guest, "лише для запрошених")
+	closed := b.telegram.wait(t, guest, "лише для запрошених")
+	if closed.Keyboard[0][0].URL != "https://t.me/example" || closed.Keyboard[1][0].Text != "Програма для Windows" {
+		t.Fatalf("closed bot keyboard = %+v", closed.Keyboard)
+	}
 	b.telegram.write(guest, "/start owner-"+ownerCode)
 	b.telegram.wait(t, guest, textOwnerTaken)
 	b.telegram.write(guest, "/stats")
@@ -326,7 +330,148 @@ func TestGuestLimits(t *testing.T) {
 		}
 	}
 	b.telegram.write(guest, "shop9.example.com")
-	b.telegram.wait(t, guest, "На добу можна зробити 3 перевірки")
+	limit := b.telegram.wait(t, guest, "На добу можна зробити 3 перевірки")
+	if order := limit.Keyboard[0][0]; order.Text != "Повний аудит" || order.Style != "primary" || limit.Keyboard[1][0].Text != "Програма для Windows" {
+		t.Fatalf("keyboard at the limit = %+v", limit.Keyboard)
+	}
+	// Повний аудит можна замовити й для сайту, на який перевірок уже не вистачило.
+	b.telegram.press(limit, limit.Keyboard[0][0].Data)
+	offer := b.telegram.wait(t, guest, "Повний аудит: shop9.example.com")
+	if !strings.Contains(offer.Text, "Ціну й термін він назве до початку роботи") || !strings.Contains(offer.Text, "заявку: ваше ім'я в Telegram і сайт.") {
+		t.Fatalf("offer = %q", offer.Text)
+	}
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	b.telegram.wait(t, guest, "Заявку на повний аудит <b>shop9.example.com</b> надіслано")
+	lead := b.telegram.wait(t, owner, "Заявка на повний аудит: shop9.example.com")
+	if !strings.Contains(lead.Text, "не перевірив") || strings.Contains(lead.Text, "Ціна") || lead.button("Відкрити результат") != "" {
+		t.Fatalf("lead = %q %+v", lead.Text, lead.Keyboard)
+	}
+}
+
+// limited — результат сайту, якому не вистачило сторінок безкоштовної перевірки.
+func limited(score float64, issues ...auditor.Issue) auditor.Report {
+	cut := report(score, issues...)
+	cut.Overview.PageLimit = 40
+	return cut
+}
+
+func TestLargeSiteIsOfferedFullAudit(t *testing.T) {
+	engine := &fakeEngine{reports: []auditor.Report{limited(62, issue("broken_links", "high", "Прибрати биті посилання", 12))}}
+	b := start(t, engine, func(b *bench) { b.telegram.username = "olena" })
+	b.claim(t)
+	b.telegram.write(owner, "/stats")
+	b.telegram.wait(t, owner, "Ціну повного аудиту не вказано")
+	b.telegram.write(owner, "/price аудит від  27 000 грн, 7 робочих днів")
+	b.telegram.wait(t, owner, "Повний аудит: від 27 000 грн, 7 робочих днів\nДопомога з правками: не вказано")
+	b.telegram.write(owner, "/price правки 1 600 <грн> за годину")
+	b.telegram.wait(t, owner, "Допомога з правками: 1 600 &lt;грн&gt; за годину")
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "/price аудит 1 грн")
+	help := b.telegram.wait(t, guest, "Послуги розробника")
+	if !strings.Contains(help.Text, "• повний аудит: від 27 000 грн, 7 робочих днів\n• допомога з правками: 1 600 &lt;грн&gt; за годину") || help.Keyboard[0][0].Text != "Розробник" {
+		t.Fatalf("help = %q %+v", help.Text, help.Keyboard)
+	}
+
+	b.telegram.write(guest, "/start seo_chat")
+	b.telegram.wait(t, guest, "Надішліть адресу сайту")
+	b.telegram.write(guest, "shop.example.com")
+	result := b.telegram.wait(t, guest, "shop.example.com: 62 зі 100")
+	first, last := result.Keyboard[0][0], result.Keyboard[len(result.Keyboard)-1][0]
+	if first.Text != "Повний аудит, від 27 000 грн" || first.Style != "primary" || last.Text != "Програма для Windows" || !strings.Contains(result.Text, "Решту перевірить розробник") {
+		t.Fatalf("result = %q %+v", result.Text, result.Keyboard)
+	}
+	for _, row := range result.Keyboard[1:] {
+		for _, button := range row {
+			if button.Style == "primary" {
+				t.Errorf("one more main button: %q", button.Text)
+			}
+		}
+	}
+	// Друга мітка не перебиває першої: людину привела перша спільнота.
+	b.telegram.write(guest, "/start other_chat")
+	b.telegram.press(result, first.Data)
+	offer := b.telegram.wait(t, guest, "<b>Повний аудит: shop.example.com</b>")
+	for _, part := range []string{"Ціна: <b>від 27 000 грн</b>\nТермін: <b>7 робочих днів</b>", "звіт PDF", "оцінку й перелік правок"} {
+		if !strings.Contains(offer.Text, part) {
+			t.Errorf("offer has no %q: %s", part, offer.Text)
+		}
+	}
+	b.telegram.press(offer, offer.button("Надіслати заявку"))
+	lead := b.telegram.wait(t, owner, "Заявка на повний аудит: shop.example.com")
+	for _, part := range []string{"@olena\nЦіна в боті: від 27 000 грн, 7 робочих днів", "Оцінка 62 зі 100", "Перевірено перші 40", "Мітка посилання: seo_chat"} {
+		if !strings.Contains(strings.ReplaceAll(lead.Text, "\u00a0", " "), part) {
+			t.Errorf("lead has no %q: %s", part, lead.Text)
+		}
+	}
+	// Заявка на правки для того самого сайту — інше прохання, тому доходить теж.
+	b.telegram.press(result, result.button(textHelpWanted))
+	fixes := b.telegram.wait(t, guest, "Допомога з правками: shop.example.com")
+	if !strings.Contains(fixes.Text, "Ціна: <b>1 600 &lt;грн&gt; за годину</b>\n\nОстаточну ціну й термін") {
+		t.Errorf("offer = %q", fixes.Text)
+	}
+	b.telegram.press(fixes, fixes.button("Надіслати заявку"))
+	b.telegram.wait(t, owner, "Заявка: shop.example.com")
+	b.telegram.write(owner, "/stats")
+	b.telegram.wait(t, owner, "усього 2, із них на повний аудит 1")
+	b.telegram.wait(t, owner, "seo_chat: 1 / 0 / 2")
+
+	// Власникові власний аудит не пропонуємо.
+	b.telegram.press(lead, lead.button("Відкрити результат"))
+	own := b.telegram.wait(t, owner, "shop.example.com: 62 зі 100")
+	if own.Keyboard[0][0].Text != "Що виправити першим" || !strings.Contains(own.Text, "Увесь сайт перевіряє програма для Windows") {
+		t.Errorf("owner sees %q %+v", own.Text, own.Keyboard)
+	}
+	b.telegram.write(owner, "/price аудит -")
+	b.telegram.wait(t, owner, "Повний аудит: не вказано")
+}
+
+func TestManyLeadsAreNotLostSilently(t *testing.T) {
+	b := start(t, &fakeEngine{reports: []auditor.Report{report(90)}}, nil)
+	b.claim(t)
+	if _, err := b.store.Visit(t.Context(), guest, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		site, err := b.store.Site(t.Context(), fmt.Sprintf("shop%d.example.com", i), "https://example.com/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		screen, err := b.app.sendLead(t.Context(), request{service: fullAudit, site: site}, guest, telegram.User{ID: guest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused := strings.Contains(screen.Text, "не надіслано"); refused != (i == 5) {
+			t.Errorf("request %d: %q", i+1, screen.Text)
+		}
+	}
+}
+
+// Telegram відхиляє кнопку, довшу за 64 байти, а з нею й усе повідомлення.
+func TestLongAddressStillHasOffer(t *testing.T) {
+	b := start(t, &fakeEngine{}, nil)
+	for length, want := range map[int]telegram.Button{
+		58: {Text: "Повний аудит", Data: "order:" + strings.Repeat("a", 58), Style: "primary"},
+		59: {Text: "Повний аудит", URL: "https://t.me/example", Style: "primary"},
+	} {
+		if got, err := b.app.orderButton(t.Context(), strings.Repeat("a", length)); err != nil || got != want {
+			t.Errorf("%d characters: %+v, %v", length, got, err)
+		}
+	}
+}
+
+func TestLinksWithLabels(t *testing.T) {
+	b := start(t, &fakeEngine{}, nil)
+	b.claim(t)
+	b.telegram.write(owner, "/link seo_chat ppc-chat")
+	b.telegram.wait(t, owner, "https://t.me/seo_auditor_bot?start=seo_chat\nhttps://t.me/seo_auditor_bot?start=ppc-chat\n")
+	b.telegram.write(owner, "/link спільнота")
+	b.telegram.wait(t, owner, "Мітка <b>спільнота</b> не підходить")
+	b.telegram.write(owner, "/link in-chat")
+	b.telegram.wait(t, owner, "Мітка <b>in-chat</b> не підходить")
+	b.telegram.write(owner, "/link")
+	b.telegram.wait(t, owner, "робіть окреме посилання")
 }
 
 func TestAddressProblemsAreExplainedAtOnce(t *testing.T) {
@@ -649,6 +794,14 @@ func TestProtectedSiteIsExplained(t *testing.T) {
 	failure := b.telegram.wait(t, owner, "захист від ботів")
 	if !strings.Contains(failure.Text, "Cloudflare") || len(failure.Keyboard) != 1 || failure.Keyboard[0][0].Text != "Програма для Windows" {
 		t.Fatalf("failure = %q %+v", failure.Text, failure.Keyboard)
+	}
+	if err := b.store.SetState(t.Context(), stateOpen, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	b.telegram.write(guest, "shop.example.com")
+	failure = b.telegram.wait(t, guest, "захист від ботів")
+	if len(failure.Keyboard) != 2 || failure.Keyboard[0][0].Data != "order:shop.example.com" || !strings.Contains(failure.Text, "Або замовте повний аудит") {
+		t.Fatalf("guest sees %q %+v", failure.Text, failure.Keyboard)
 	}
 }
 
