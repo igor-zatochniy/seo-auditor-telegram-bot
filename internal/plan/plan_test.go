@@ -48,7 +48,7 @@ func TestBuildOrdersFixes(t *testing.T) {
 	for _, fix := range result.Fixes {
 		order = append(order, fix.ID+":"+fix.Group)
 	}
-	if got := strings.Join(order, " "); got != "http_5xx:hot noindex:hot title_wide:best h1_missing:small" {
+	if got := strings.Join(order, " "); got != "http_5xx:hot noindex:hot title_wide:hot h1_missing:small" {
 		t.Errorf("order = %s", got)
 	}
 	if result.Starters != 3 || Whole(*result.After) != 99 || len(result.Reviews) != 1 || result.Healthy() {
@@ -56,6 +56,36 @@ func TestBuildOrdersFixes(t *testing.T) {
 	}
 	if want := (Legend{High: 2, Medium: 1, Good: 1}); result.Legend != want {
 		t.Errorf("legend = %+v", result.Legend)
+	}
+}
+
+// Одна бита адреса стоїть першою в плані, але не робить хороший сайт проблемним, навіть після запису в базу.
+func TestOneBrokenLinkLeavesTheSiteHealthy(t *testing.T) {
+	links := auditor.Issue{ID: "broken_links", Key: "broken_links", Priority: "high", Points: 0.2, Count: 3, Pages: 3}
+	alt := auditor.Issue{ID: "images_alt", Key: "images_alt", Priority: "medium", Points: 0.6, Count: 30, Pages: 30}
+	stored := func(issues ...auditor.Issue) (result Result) {
+		t.Helper()
+		raw, err := json.Marshal(Build(overview(99, issues...), nil))
+		if err == nil {
+			err = json.Unmarshal(raw, &result)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if result := stored(alt, links); result.Fixes[0].Key != "broken_links" || result.Fixes[0].Group != Hot || !result.Healthy() {
+		t.Errorf("one broken link: %+v", result.Fixes)
+	}
+	links.Count = 12
+	if result := stored(alt, links); result.Healthy() {
+		t.Error("twelve broken links are not a healthy site")
+	}
+	// Результат, записаний до цієї зміни, читається так само, як раніше.
+	old := Result{Score: new(float64), Fixes: []Fix{{Key: "noindex", Group: Hot}}}
+	*old.Score = 95
+	if old.Healthy() {
+		t.Error("an old result became healthy")
 	}
 }
 

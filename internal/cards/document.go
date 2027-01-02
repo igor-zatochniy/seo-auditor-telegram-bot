@@ -369,7 +369,7 @@ func (p *paper) plan() {
 	if result.Starters > 0 {
 		p.heading("План правок")
 		p.y += 5
-		p.paragraph(p.regular(12), paperMargin, paperInner, 17.5, 2, plain("Спершу те, що найбільше заважає сайту в Google. Число справа показує, скільки балів додасть правка.", paperMuted))
+		p.paragraph(p.regular(12), paperMargin, paperInner, 17.5, 2, plain("Спершу те, через що сторінки не бачить Google або відвідувач. Число справа показує, скільки балів додасть правка.", paperMuted))
 		for i := range result.Fixes[:result.Starters] {
 			// Якщо правка трохи не вміщується, показуємо менше прикладів адрес, а не пів порожньої сторінки.
 			examples := addressesInPDF

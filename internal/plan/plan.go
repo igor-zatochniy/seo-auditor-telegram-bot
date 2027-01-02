@@ -12,9 +12,9 @@ import (
 // Групи правок у тому порядку, в якому їх варто робити.
 const (
 	Fresh  = "fresh"  // з'явилося після попереднього аудиту
-	Hot    = "hot"    // серйозне
-	Best   = "best"   // разом дають 90% решти балів
-	Spot   = "spot"   // серйозне, але на окремих сторінках
+	Hot    = "hot"    // серйозне: сторінку не бачить Google або відвідувач чи втрачено багато балів
+	Spot   = "spot"   // важливі помилки на окремих сторінках
+	Best   = "best"   // покращення, які разом дають 90% решти балів
 	Small  = "small"  // дрібниці
 	Review = "review" // може бути свідомим рішенням
 )
@@ -42,6 +42,8 @@ type Fix struct {
 	Rows     []auditor.Row    `json:"rows,omitempty"`
 	Route    *auditor.Route   `json:"route,omitempty"`
 	Snippet  *auditor.Snippet `json:"snippet,omitempty"`
+	// Light — стоїть серед серйозного, але сама не робить увесь сайт проблемним: одна бита адреса.
+	Light bool `json:"light,omitempty"`
 
 	ids     []string
 	targets []int64
@@ -95,10 +97,23 @@ func keyPages(fix Fix) int {
 // urgent — Google не покаже категорію, послугу або головну: з цього починають.
 func urgent(fix Fix) bool { return fix.hidden && keyPages(fix) > 0 }
 
-// hot — серйозна правка масова, дорога, на ключовій сторінці або ховає сторінки від Google.
-func hot(fix Fix) bool {
-	return fix.Count >= 10 || fix.Pages >= 10 || fix.Points >= 2 || keyPages(fix) > 0 || fix.hidden && fix.Pages >= 3
+// deadEnds — відвідувач або Google потрапляє на помилку замість сторінки.
+var deadEnds = []string{"broken_links", "http_4xx", "traffic_loss"}
+
+// blocks — сторінку не бачить Google або відвідувач, хай навіть вона одна.
+func blocks(fix Fix) bool {
+	return serious(fix) && (fix.hidden || slices.Contains(deadEnds, fix.Key) || fix.Key == "redirect_chain" && fix.Priority == "critical")
 }
+
+// heavy — серйозна правка масова, дорога, на ключовій сторінці або ховає сторінки від Google.
+func heavy(fix Fix) bool {
+	return serious(fix) && (fix.Count >= 10 || fix.Pages >= 10 || fix.Points >= 2 || keyPages(fix) > 0 || fix.hidden && fix.Pages >= 3)
+}
+
+func hot(fix Fix) bool { return blocks(fix) || heavy(fix) || fix.Points >= 2 }
+
+// minor — на Google і покупця не впливає, тому завжди стоїть серед дрібниць.
+func minor(fix Fix) bool { return fix.Key == "security_headers" }
 
 // merge зводить рівні однієї перевірки в одну правку: виконавцеві байдуже, що звіт рахує їх окремо.
 func merge(issues []auditor.Issue) []Fix {
@@ -217,7 +232,8 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 	}
 	items := merge(overview.Issues)
 	groups := map[string][]Fix{}
-	var soft, owners []Fix
+	var soft, last, owners []Fix
+	gained, all := 0.0, 0.0 // бали покращень: тих, що вже серед перших правок, і всіх
 	for _, item := range items {
 		lost := false
 		if since != nil {
@@ -233,12 +249,18 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 			owners = append(owners, item)
 		case item.Fresh > 0:
 			groups[Fresh] = append(groups[Fresh], item)
-		case !serious(item):
-			soft = append(soft, item)
+		case minor(item):
+			last = append(last, item)
 		case hot(item):
+			item.Light = !heavy(item)
 			groups[Hot] = append(groups[Hot], item)
-		default:
+			if !serious(item) {
+				gained, all = gained+item.Points, all+item.Points
+			}
+		case serious(item):
 			groups[Spot] = append(groups[Spot], item)
+		default:
+			soft, all = append(soft, item), all+item.Points
 		}
 	}
 	if len(owners) > 0 {
@@ -246,15 +268,17 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 	}
 	slices.SortStableFunc(groups[Hot], func(a, b Fix) int {
 		first := func(fix Fix) int {
-			if urgent(fix) {
+			switch {
+			case urgent(fix):
 				return 0
+			case blocks(fix):
+				return 1
 			}
-			return 1
+			return 2
 		}
 		return cmp.Compare(first(a), first(b))
 	})
 	// Покращення разом дають 90% решти балів, далі починаються дрібниці.
-	gained, all := 0.0, total(soft)
 	for _, item := range soft {
 		if gained < all*0.9 && item.Points >= 0.1 {
 			groups[Best] = append(groups[Best], item)
@@ -263,14 +287,15 @@ func Build(overview *auditor.Overview, since *auditor.Since) Result {
 			groups[Small] = append(groups[Small], item)
 		}
 	}
-	for _, name := range []string{Fresh, Hot, Best, Spot, Small} {
+	groups[Small] = append(groups[Small], last...)
+	for _, name := range []string{Fresh, Hot, Spot, Best, Small} {
 		for _, item := range groups[name] {
 			item.Group = name
 			result.Fixes = append(result.Fixes, item)
 		}
 	}
 	result.Reviews = groups[Review]
-	result.Starters = len(groups[Fresh]) + len(groups[Hot]) + len(groups[Best]) + len(groups[Spot])
+	result.Starters = len(groups[Fresh]) + len(groups[Hot]) + len(groups[Spot]) + len(groups[Best])
 	result.Tiles, result.Legend = tiles(overview.Sections, append(slices.Clone(result.Fixes), result.Reviews...))
 	for _, list := range [][]Fix{result.Fixes, result.Reviews} {
 		for i := range list {
@@ -296,7 +321,7 @@ func (r *Result) Healthy() bool {
 		return false
 	}
 	for _, fix := range r.Fixes {
-		if fix.Group == Hot || fix.Group == Fresh || fix.Points >= 3 {
+		if fix.Group == Hot && !fix.Light || fix.Group == Fresh || fix.Points >= 3 {
 			return false
 		}
 	}
